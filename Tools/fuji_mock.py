@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""
+Fuji PTP-IP mock server for offline testing.
+
+Speaks just enough of the Fuji PTP-IP protocol to verify that
+FujiWirelessMac's wire encoding is correct:
+  * 82-byte Fuji init handshake
+  * 12-byte USB-style PTP containers (type=1 cmd, 2 data, 3 response)
+  * Enough opcode responses that mode-switch, shutter, focus-area,
+    MF-drive, and cameraaction round-trip without erroring.
+
+Doesn't emulate a real camera — just replies with Response_OK (0x2001) so
+we can see whether our packet layout matches what the wire expects, and
+observe exactly which opcodes/parameters the app sends.
+
+Usage:
+    python3 fuji_mock.py
+
+Then point FujiWirelessMac at 127.0.0.1:
+    defaults write com.junsu.FujiWireless fuji.hostOverride 127.0.0.1
+(and add support in the app to read that override)
+
+The server prints every packet it receives with a decoded header so we
+can eyeball what the app is doing on the wire.
+"""
+import socket
+import struct
+import threading
+import time
+import sys
+
+CMD_PORT = 55740
+EVT_PORT = 55741
+VID_PORT = 55742
+
+INIT_ACK = bytes.fromhex(
+    "44000000"                          # length = 68
+    "02000000"                          # type = 2 (init reply)
+    "00000000"                          # protocol
+    "0870b0610a8b4593b2e79357dd36e050"  # GUID
+    + "47004600580031003000300052004600"    # "GFX100RF"
+    + "00" * 24                             # padding to hit 68 total
+)
+assert len(INIT_ACK) == 68, f"INIT_ACK size mismatch: {len(INIT_ACK)}"
+
+def now():
+    return time.strftime("%H:%M:%S")
+
+def hexdump(b, n=48):
+    return b[:n].hex() + ("…" if len(b) > n else "")
+
+# --- opcode names ------------------------------------------------------------
+
+OPCODES = {
+    0x1001: "GetDeviceInfo",
+    0x1002: "OpenSession",
+    0x1003: "CloseSession",
+    0x100E: "InitiateCapture",
+    0x1014: "GetDevicePropDesc",
+    0x1015: "GetDevicePropValue",
+    0x1016: "SetDevicePropValue",
+    0x1018: "TerminateOpenCapture",
+    0x101B: "GetPartialObject",
+    0x101C: "InitiateOpenCapture",
+    0x9020: "InitiateMovieCapture",
+    0x9021: "TerminateMovieCapture",
+    0x9022: "GetCapturePreview",
+    0x9026: "SetFocusPoint",
+    0x9027: "ResetFocusPoint",
+    0x902B: "GetDeviceInfo_Fuji",
+    0x9050: "GetImageImportFolders",
+    0x9053: "GetImageImportDates",
+    0x9054: "GetExtensionObjectInfo",
+    0x9055: "GetExtensionThumb",
+}
+
+# --- one-frame handler -------------------------------------------------------
+
+def _check_bulb_sequence():
+    """Verify bulb ops appear in libgphoto2 order:
+    SHUTTER_BULB_SENTINEL → ACTION_S1_AF → InitiateCapture
+    → ACTION_BULB_ON → InitiateCapture → ACTION_BULB_OFF → InitiateCapture
+    """
+    h = STATE["op_history"]
+    # Find the sentinel — that's the start of a bulb sequence.
+    for i, op in enumerate(h):
+        if op == "SHUTTER_BULB_SENTINEL":
+            tail = h[i:]
+            required = ["ACTION_S1_AF", "InitiateCapture",
+                        "ACTION_BULB_ON", "InitiateCapture",
+                        "ACTION_BULB_OFF", "InitiateCapture"]
+            # Verify each required op appears in the tail, in order.
+            j = 0
+            for op2 in tail:
+                if j < len(required) and op2 == required[j]:
+                    j += 1
+            if j < len(required):
+                STATE["gate_violations"].append(
+                    f"bulb sequence: missing/out-of-order — got {tail[:12]}, expected {required} in order")
+            return
+
+def _print_state_summary():
+    _check_bulb_sequence()
+    print(f"[{now()}] === STATE SUMMARY ===")
+    print(f"[{now()}] final DF00 (CameraState) = {STATE['df00']}")
+    print(f"[{now()}] final DF01 (ClientState) = {STATE['df01']}")
+    print(f"[{now()}] DF28 echo done: {STATE['df28_echoed']}")
+    print(f"[{now()}] D226/D227 re-armed: {STATE['d226_zero']}/{STATE['d227_zero']}")
+    print(f"[{now()}] capture txids in order: {STATE['capture_txids']}")
+    print(f"[{now()}] total ops: {len(STATE['op_history'])}")
+    if STATE["gate_violations"]:
+        print(f"[{now()}] GATE VIOLATIONS ({len(STATE['gate_violations'])}):")
+        for v in STATE["gate_violations"]:
+            print(f"[{now()}]   ✗ {v}")
+    else:
+        print(f"[{now()}] all sequence gates PASSED")
+
+STATE = {
+    "df00": 0,          # camera state
+    "df01": 0,          # client state
+    "df28_echoed": False,
+    "d226_zero": False,
+    "d227_zero": False,
+    "op_history": [],   # opcode sequence
+    "gate_violations": [],
+    "capture_txids": [],  # for shutter hold+drain matching
+}
+
+def _record_op(name):
+    STATE["op_history"].append(name)
+
+def _check_gallery_reentry_ritual():
+    """Called when the client sends 0x9054 with a sentinel handle. Verifies
+    the prior operations match libfuji's fuji_config_image_gallery order.
+    """
+    h = STATE["op_history"]
+    # Look for the last DF01=20 write.
+    last_df01_20 = None
+    for i, op in enumerate(h):
+        if op == "SET_DF01=20":
+            last_df01_20 = i
+    if last_df01_20 is None:
+        return  # first-connect gallery, no ritual needed
+    prior = h[:last_df01_20]
+    if "SET_DF00=6" not in prior:
+        STATE["gate_violations"].append("gallery re-entry: DF00=6 must be set BEFORE DF01=20")
+    if "DF28_ECHO" not in h[last_df01_20:]:
+        STATE["gate_violations"].append("gallery re-entry: DF28 get-then-echo missing after DF01=20")
+    if "SET_D226=0" not in h[last_df01_20:] or "SET_D227=0" not in h[last_df01_20:]:
+        STATE["gate_violations"].append("gallery re-entry: D226/D227 re-arm missing")
+
+
+def handle_cmd(sock):
+    """One TCP connection = one PTP-IP command session."""
+    # Read the 82-byte Fuji init packet.
+    init = b""
+    while len(init) < 82:
+        chunk = sock.recv(82 - len(init))
+        if not chunk:
+            print(f"[{now()}] cmd: client disconnected during init"); return
+        init += chunk
+    guid = init[16:32].hex()
+    proto = struct.unpack("<I", init[8:12])[0]
+    print(f"[{now()}] cmd: init packet {len(init)} B, guid={guid}, proto=0x{proto:08x}")
+    sock.sendall(INIT_ACK)
+    print(f"[{now()}] cmd: sent 68-byte init ACK")
+
+    # Now stream USB-style containers.
+    while True:
+        header = _recv_exact(sock, 4)
+        if header is None:
+            print(f"[{now()}] cmd: client closed after ACK"); return
+        length = struct.unpack("<I", header)[0]
+        if length == 8:
+            rest = _recv_exact(sock, 4)
+            if rest and rest.hex() == "ffffffff":
+                print(f"[{now()}] cmd: goodbye packet received")
+                _print_state_summary()
+                return
+        rest = _recv_exact(sock, length - 4)
+        if rest is None:
+            print(f"[{now()}] cmd: short read on body"); return
+        typ, code = struct.unpack("<HH", rest[:4])
+        txid = struct.unpack("<I", rest[4:8])[0]
+        params_bytes = rest[8:]
+        params = list(struct.unpack("<" + "I" * (len(params_bytes) // 4),
+                                    params_bytes[: (len(params_bytes) // 4) * 4]))
+        name = OPCODES.get(code, f"0x{code:04X}")
+        typ_name = {1: "cmd", 2: "data", 3: "resp", 4: "event"}.get(typ, f"?{typ}")
+        print(f"[{now()}] cmd: recv {typ_name} {name} tx={txid} params={params} bytes={hexdump(rest)}")
+
+        if typ == 1:  # command
+            _reply_to(sock, code, txid, params, sock_hint=sock)
+
+def _recv_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            return None
+        buf += chunk
+    return buf
+
+def _send_container(sock, typ, code, txid, params=b"", data=b""):
+    body = struct.pack("<HH", typ, code) + struct.pack("<I", txid) + params + data
+    pkt = struct.pack("<I", len(body) + 4) + body
+    sock.sendall(pkt)
+
+def _reply_to(sock, code, txid, params, sock_hint=None):
+    """Reply appropriately for each opcode we care about."""
+    if code == 0x1015:  # GetDevicePropValue
+        prop = params[0]
+        _record_op(f"GET_0x{prop:04X}")
+        if prop == 0xDF28:
+            STATE["df28_echoed"] = False  # will flip true when set-back arrives
+        payload = _mock_prop_value(prop)
+        _send_container(sock, 2, code, txid, data=payload)
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → data {len(payload)} B + response OK")
+    elif code == 0x1014:  # GetDevicePropDesc
+        prop = params[0]
+        _record_op(f"DESC_0x{prop:04X}")
+        desc = _mock_prop_desc(prop)
+        _send_container(sock, 2, code, txid, data=desc)
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → desc {len(desc)} B + response OK")
+    elif code == 0x1016:  # SetDevicePropValue - expect a data phase next
+        prop = params[0]
+        print(f"[{now()}] cmd:   set — waiting for data container")
+        _wait_and_ack_data_then_response_tracked(sock, code, txid, prop)
+    elif code == 0x902B:  # Fuji GetDeviceInfo
+        payload = b"\x00" * 128  # mock
+        _send_container(sock, 2, code, txid, data=payload)
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → mock DeviceInfo {len(payload)} B + OK")
+    elif code == 0x100E:  # InitiateCapture — no data phase, immediate OK
+        _record_op("InitiateCapture")
+        STATE["capture_txids"].append(txid)
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → InitiateCapture OK")
+    elif code == 0x9054:  # GetExtensionObjectInfo — gallery re-entry probe
+        _record_op(f"GetExtObjInfo(0x{params[0]:08X})")
+        if params and params[0] == 0x10000001:
+            _check_gallery_reentry_ritual()
+        _send_container(sock, 2, code, txid, data=b"\x00" * 142)
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → gallery info stub 142 B + OK")
+    elif code == 0x9022:  # GetCapturePreview
+        payload = b"\xff\xd8" + b"\x00" * 100 + b"\xff\xd9"
+        _send_container(sock, 2, code, txid, data=payload)
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → fake preview {len(payload)} B + OK")
+    else:
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → OK (default)")
+
+def _wait_and_ack_data_then_response(sock, code, txid):
+    _wait_and_ack_data_then_response_tracked(sock, code, txid, prop=None)
+
+def _wait_and_ack_data_then_response_tracked(sock, code, txid, prop):
+    header = _recv_exact(sock, 4)
+    length = struct.unpack("<I", header)[0]
+    rest = _recv_exact(sock, length - 4)
+    typ, dcode = struct.unpack("<HH", rest[:4])
+    dtxid = struct.unpack("<I", rest[4:8])[0]
+    payload = rest[8:]
+    print(f"[{now()}] cmd:   set data phase tx={dtxid} payload={hexdump(payload)}")
+    if prop is not None and len(payload) >= 2:
+        v = struct.unpack("<H", payload[:2])[0]
+        _record_op(f"SET_0x{prop:04X}={v}")
+        if prop == 0xDF00:
+            STATE["df00"] = v
+            _record_op(f"SET_DF00={v}")
+        elif prop == 0xDF01:
+            STATE["df01"] = v
+            _record_op(f"SET_DF01={v}")
+        elif prop == 0xDF28:
+            STATE["df28_echoed"] = True
+            _record_op("DF28_ECHO")
+        elif prop == 0xD226 and v == 0:
+            STATE["d226_zero"] = True
+            _record_op("SET_D226=0")
+        elif prop == 0xD227 and v == 0:
+            STATE["d227_zero"] = True
+            _record_op("SET_D227=0")
+        elif prop == 0xD208:
+            names = {0x0304: "SHOOT", 0x0200: "S1_AF", 0x0004: "CANCEL_S1",
+                     0x0500: "BULB_ON", 0x000C: "BULB_OFF",
+                     0xA000: "MF_START", 0x0006: "MF_STOP",
+                     0x9300: "AFC_START", 0x0005: "AFC_STOP"}
+            _record_op(f"ACTION_{names.get(v, hex(v))}")
+        elif prop == 0x500D and len(payload) >= 4:
+            u32 = struct.unpack("<I", payload[:4])[0]
+            if u32 == 0xFFFFFFFF:
+                _record_op("SHUTTER_BULB_SENTINEL")
+    _send_container(sock, 3, 0x2001, txid)
+    print(f"[{now()}] cmd:   → set OK")
+
+# --- mock prop values --------------------------------------------------------
+
+MOCK_VALUES = {
+    0xD001: (4, 11),         # FilmSim Classic Chrome
+    0x5005: (4, 32781),      # WB (a Fuji Fluorescent value)
+    0xD023: (0, 0),          # Grain — empty (matches real camera)
+    0xD029: (0, 0),          # Shadow — empty
+    0xD01C: (0, 0),          # NR — empty
+    0xD018: (4, 1),          # Quality RAW+NORMAL
+    0xD02A: (6, 0x80003200), # ISO AUTO 12800
+    0x5007: (4, 400),        # F4.0
+    0x500D: (6, 7812),       # Shutter ≈1/128s
+    0x5010: (3, 0),          # EV 0
+    0x500A: (4, 32769),      # Focus AF-S
+    0xD017: (0, 0),          # Kelvin (empty since WB isn't Kelvin)
+    0xD026: (4, 3),          # MFAssist Peak-White L
+    0xD01B: (4, 100),        # LV zoom 100%
+    0xD171: (3, 0),          # MF position
+    0xD242: (2, 3),          # Battery 3 bars
+    0xD229: (6, 1889),       # 1889 shots remaining
+    0xD22A: (6, 6609),       # 110 minutes video
+    0xD209: (4, 2),          # AFStatus OK
+    0xD216: (0, 0),          # accelerometer stub
+    0xD007: (4, 200),        # DR200
+    0xD02E: (4, 0),          # DR Priority Off
+    0xD241: (4, 0x0A),       # Aspect 3:2
+    0xD020: (4, 1),          # Face detection Off
+    0xD322: (4, 1),          # Long NR Off
+    0xD213: (4, 0),          # AE lock Off
+    0xD025: (4, 3),          # 117-point grid
+    0xD323: (4, 0),          # DMF Off
+    0xD35F: (4, 1),          # Meters
+    0xD207: (4, 1),          # AF priority
+    0xDF01: (4, 20),         # ClientState XApp gallery
+    0xDF00: (4, 6),          # CameraState REMOTE_ACCESS
+    0xDF2A: (0, 0),
+    0xDF28: (6, 3),
+    0xD226: (4, 0),
+    0xD227: (4, 0),
+    0xD244: (6, 0x00010001),
+}
+
+def _mock_prop_value(prop):
+    entry = MOCK_VALUES.get(prop, (4, 0))
+    dt, val = entry
+    if dt == 0:
+        return b""
+    if dt == 2:
+        return struct.pack("<B", val & 0xFF)
+    if dt == 3:
+        return struct.pack("<h", val & 0xFFFF)
+    if dt == 4:
+        return struct.pack("<H", val & 0xFFFF)
+    if dt == 6:
+        return struct.pack("<I", val & 0xFFFFFFFF)
+    return b""
+
+def _mock_prop_desc(prop):
+    """Descriptor: code, dt, getset, factory, current, formFlag, form data."""
+    entry = MOCK_VALUES.get(prop, (4, 0))
+    dt, val = entry
+    if dt == 0:
+        return b""
+    header = struct.pack("<HHB", prop, 4, 1)  # dt=UINT16 default
+    v = struct.pack("<H", val & 0xFFFF)
+    body = v + v  # factory + current
+    return header + body + b"\x00"  # formFlag=0 no form
+
+# --- aux sockets -------------------------------------------------------------
+
+def handle_aux(sock, name):
+    print(f"[{now()}] {name}: client connected")
+    try:
+        # Just keep the socket alive; write a fake JPEG once every ~200ms if video
+        if name == "video":
+            fake = b"\xff\xd8" + (b"\x00" * 300) + b"\xff\xd9"
+            body_hdr = b"\x00" * 14
+            packet = struct.pack("<I", 4 + len(body_hdr) + len(fake)) + body_hdr + fake
+            while True:
+                sock.sendall(packet)
+                time.sleep(0.03)  # 30 fps
+        else:
+            while sock.recv(4096):
+                pass
+    except OSError as e:
+        print(f"[{now()}] {name}: {e}")
+
+def serve(port, handler, label):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", port))
+    s.listen(1)
+    print(f"[{now()}] {label}: listening on 127.0.0.1:{port}")
+    while True:
+        conn, _ = s.accept()
+        threading.Thread(target=handler, args=(conn,), daemon=True).start()
+
+if __name__ == "__main__":
+    threading.Thread(target=serve, args=(EVT_PORT, lambda s: handle_aux(s, "event"), "event"), daemon=True).start()
+    threading.Thread(target=serve, args=(VID_PORT, lambda s: handle_aux(s, "video"), "video"), daemon=True).start()
+    serve(CMD_PORT, handle_cmd, "cmd")

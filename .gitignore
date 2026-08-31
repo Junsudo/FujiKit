@@ -1,0 +1,30 @@
+# Swift build products
+.build/
+*.o
+*.swiftmodule
+
+# App bundles (built artifacts)
+*.app/
+
+# Camera captures and scratch data
+*.raf
+*.RAF
+*.pcap
+
+# Ad-hoc run/probe logs
+*.log
+
+# macOS
+.DS_Store
+
+# Xcode/SwiftPM local state
+.swiftpm/xcode/
+
+# Past session diagnostic dumps (network captures, not source)
+sessions/
+
+# Scratch snapshots
+baseline_meta.txt
+iclog.txt
+snapA.txt
+*.bak

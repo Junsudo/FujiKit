@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>dev.junsu.fujikit.cli</string>
+  <key>CFBundleName</key>
+  <string>fuji-cli</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>fuji-cli uses Bluetooth to talk to Fujifilm cameras.</string>
+  <key>NSBluetoothPeripheralUsageDescription</key>
+  <string>fuji-cli uses Bluetooth to talk to Fujifilm cameras.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>fuji-cli talks to Fujifilm cameras on the local network.</string>
+</dict>
+</plist>
