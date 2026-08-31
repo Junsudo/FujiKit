@@ -385,23 +385,77 @@ public final class FujiXAppSession {
     /// The bytes are logged but otherwise discarded — we already poll
     /// events via 0xD212 on the command channel.
     private var eventDrainerThread: Thread?
+    /// Recent async events seen on the 55741 event socket, newest last.
+    /// The capture handshake (malc0mn/hkr): after a bare 0x100E the camera
+    /// pushes 0xC004 ObjectAdded then 0xC001 PreviewAvailable here, and only
+    /// after 0x9022 drains the preview does 0x400D CaptureComplete fire.
+    /// Skip that drain and the shutter LOCKS. The drainer records these so
+    /// the shutter can wait on them instead of racing the socket.
+    private let eventStoreLock = NSLock()
+    private var recentEvents: [(code: UInt16, p1: UInt32, p2: UInt32, at: Date)] = []
+    /// Wire layout (malc0mn packets_fuji.go FujiEventPacket, after the 4-byte
+    /// length, no PacketType field): u16 DataPhase(=4) | u16 EventCode |
+    /// u32 Amount | u32 TransactionID | u32 P1 | u32 P2 | u32 P3.
+    private func recordEvent(_ pkt: [UInt8]) {
+        guard pkt.count >= 8 else { return }
+        let code = UInt16(pkt[2]) | UInt16(pkt[3]) << 8
+        func u32(_ i: Int) -> UInt32 {
+            guard i + 4 <= pkt.count else { return 0 }
+            return UInt32(pkt[i]) | UInt32(pkt[i+1])<<8 | UInt32(pkt[i+2])<<16 | UInt32(pkt[i+3])<<24
+        }
+        let p1 = u32(12), p2 = u32(16)
+        eventStoreLock.lock()
+        recentEvents.append((code, p1, p2, Date()))
+        if recentEvents.count > 64 { recentEvents.removeFirst(recentEvents.count - 64) }
+        eventStoreLock.unlock()
+        if code == 0xC004 || code == 0xC001 || code == 0x400D {
+            let name = code == 0xC004 ? "ObjectAdded" : (code == 0xC001 ? "PreviewAvailable" : "CaptureComplete")
+            log(String(format: "event55741: 0x%04X %@ p1=%u p2=%u", code, name, p1, p2))
+        }
+    }
+    /// Waits up to `timeout` for an event with `code` seen strictly after
+    /// `since`. Returns its (p1,p2) or nil.
+    func awaitEvent(_ code: UInt16, since: Date, timeout: TimeInterval) -> (p1: UInt32, p2: UInt32)? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            eventStoreLock.lock()
+            let hit = recentEvents.last(where: { $0.code == code && $0.at > since })
+            eventStoreLock.unlock()
+            if let hit { return (hit.p1, hit.p2) }
+            Thread.sleep(forTimeInterval: 0.03)
+        }
+        return nil
+    }
     private func startEventSocketDrainer() {
         // Only one drainer per liveview session.
         eventDrainerThread?.cancel()
         let fd = eventFd
         let onLogLocal = onLog
-        let t = Thread {
+        let t = Thread { [self] in
             Thread.current.name = "fuji.event.drainer"
-            var buf = [UInt8](repeating: 0, count: 65536)
             var total = 0
             var packets = 0
-            while !Thread.current.isCancelled {
-                let n = buf.withUnsafeMutableBytes { p in
-                    recv(fd, p.baseAddress, p.count, 0)
+            // Read length-prefixed event containers: [u32 len][len-4 body].
+            // Parsing (rather than blind recv) lets the shutter await the
+            // capture handshake. recvExactly-style loop on the raw fd.
+            func readN(_ count: Int) -> [UInt8]? {
+                var out = [UInt8](); out.reserveCapacity(count)
+                var tmp = [UInt8](repeating: 0, count: count)
+                while out.count < count {
+                    let want = count - out.count
+                    let got = tmp.withUnsafeMutableBytes { recv(fd, $0.baseAddress, want, 0) }
+                    if got <= 0 { return nil }
+                    out.append(contentsOf: tmp[0..<got])
                 }
-                if n <= 0 { break }
-                total += n
+                return out
+            }
+            while !Thread.current.isCancelled {
+                guard let lenBytes = readN(4) else { break }
+                let len = Int(UInt32(lenBytes[0]) | UInt32(lenBytes[1])<<8 | UInt32(lenBytes[2])<<16 | UInt32(lenBytes[3])<<24)
+                guard len >= 8, len < 1 << 20, let body = readN(len - 4) else { break }
+                total += len
                 packets += 1
+                self.recordEvent(body)
                 if packets % 50 == 0 {
                     onLogLocal?("event drain: \(packets) packets, \(total) B")
                 }
@@ -837,6 +891,14 @@ public final class FujiXAppSession {
                 throw error
             }
             let length = Int(Self.u32(lenData, 0))
+            // Fuji's orderly-disconnect 'goodbye': an 8-byte packet
+            // [08 00 00 00][ff ff ff ff]. It is a clean session close, not
+            // a protocol error — recognise it so we don't mark the stream
+            // desynced and log it as a failure (camlib lib.c:161-233).
+            if length == 8, let body = try? recvExactly(4), Self.u32(body, 0) == 0xFFFF_FFFF {
+                streamDesynced = true
+                throw FujiPTPError.timeout("camera closed the session (Fuji goodbye) — reconnect")
+            }
             guard length >= 12, length < 512 * 1024 * 1024 else {
                 streamDesynced = true
                 throw FujiPTPError.timeout("nonsense container length \(length)")
@@ -1063,7 +1125,7 @@ public final class FujiXAppSession {
     /// preview payload we drain is a small in-memory image the camera hands
     /// back for the app to show a shot review. Reference:
     /// malc0mn/ptp-ip ip/packets_fuji.go FujiInitiateCapture().
-    public func shutter(readTimeout: TimeInterval = 15) throws -> (jpegBytes: Int, previewBytes: Int) {
+    public func shutter(readTimeout: TimeInterval = 15, bareCapture: Bool = true) throws -> (jpegBytes: Int, previewBytes: Int) {
         ioLock.lock()
         defer { ioLock.unlock() }
         if streamDesynced {
@@ -1101,48 +1163,77 @@ public final class FujiXAppSession {
         // cameraaction call could have left D208 armed with something
         // other than shoot. Without this pre-write the shutter behaviour
         // is unpredictable (sometimes no-op, sometimes bulb-cancel, etc).
-        do {
-            let armTx = txid; txid &+= 1
-            var arm = Data()
-            Self.append32(&arm, UInt32(12 + 4))
-            Self.append16(&arm, 1)
-            Self.append16(&arm, 0x1016)
-            Self.append32(&arm, armTx)
-            Self.append32(&arm, UInt32(0xD208))
-            try sendAll(arm)
-            var armData = Data()
-            Self.append32(&armData, UInt32(12 + 2))
-            Self.append16(&armData, 2)
-            Self.append16(&armData, 0x1016)
-            Self.append32(&armData, armTx)
-            var shootLE = UInt16(0x0304).littleEndian
-            armData.append(Data(bytes: &shootLE, count: 2))
-            try sendAll(armData)
-            // Read arm response — must consume before firing 0x100E.
-            let armLen = try recvExactly(4)
-            let armLength = Int(Self.u32(armLen, 0))
-            _ = try recvExactly(armLength - 4)
-            log("shutter: armed 0xD208 = 0x0304 SDK_Shoot")
-        } catch {
-            streamDesynced = true; throw error
+        // The PROVEN Wi-Fi shutter (malc0mn/ptp-ip + hkr/fuji-cam-wifi-tool,
+        // two independent SoftAP implementations that agree byte-for-byte)
+        // sends a BARE 0x100E with a single param 0 and NO 0xD208 — then
+        // consumes 0xC004 ObjectAdded and 0xC001 PreviewAvailable on the
+        // event socket BEFORE 0x9022, and 0x400D CaptureComplete after.
+        // Skipping that handshake is documented to LOCK the shutter, which
+        // fits our "0xD229 decrements only sometimes". Verified on pre-XApp
+        // bodies; UNVERIFIED on GFX100RF, so the event waits log-and-proceed
+        // rather than hard-fail. bareCapture=false keeps the old D208 path
+        // for A/B comparison.
+        if !bareCapture {
+            do {
+                let armTx = txid; txid &+= 1
+                var arm = Data()
+                Self.append32(&arm, UInt32(12 + 4))
+                Self.append16(&arm, 1)
+                Self.append16(&arm, 0x1016)
+                Self.append32(&arm, armTx)
+                Self.append32(&arm, UInt32(0xD208))
+                try sendAll(arm)
+                var armData = Data()
+                Self.append32(&armData, UInt32(12 + 2))
+                Self.append16(&armData, 2)
+                Self.append16(&armData, 0x1016)
+                Self.append32(&armData, armTx)
+                var shootLE = UInt16(0x0304).littleEndian
+                armData.append(Data(bytes: &shootLE, count: 2))
+                try sendAll(armData)
+                let armLen = try recvExactly(4)
+                let armLength = Int(Self.u32(armLen, 0))
+                _ = try recvExactly(armLength - 4)
+                log("shutter: armed 0xD208 = 0x0304 SDK_Shoot (legacy path)")
+            } catch {
+                streamDesynced = true; throw error
+            }
+        } else {
+            log("shutter: bare 0x100E path (no D208) — the proven Wi-Fi recipe")
         }
 
-        // 0x100E InitiateCapture, params (storageId=0, formatCode=0).
-        // Camera holds this response open until we send 0x9022.
+        let fireStart = Date()
+        // 0x100E InitiateCapture. Proven path: single param 0. Legacy path:
+        // (storageId=0, formatCode=0).
         let captureTx = txid; txid &+= 1
         var cmd1 = Data()
-        Self.append32(&cmd1, UInt32(12 + 8))
+        let paramCount = bareCapture ? 1 : 2
+        Self.append32(&cmd1, UInt32(12 + paramCount * 4))
         Self.append16(&cmd1, 1)
         Self.append16(&cmd1, 0x100E)
         Self.append32(&cmd1, captureTx)
         Self.append32(&cmd1, 0)
-        Self.append32(&cmd1, 0)
+        if !bareCapture { Self.append32(&cmd1, 0) }
         do { try sendAll(cmd1) } catch { streamDesynced = true; throw error }
-        log("shutter: sent 0x100E InitiateCapture (txid=\(captureTx))")
+        log("shutter: sent 0x100E InitiateCapture (txid=\(captureTx), \(paramCount) param)")
 
-        // Small pause so the camera has metered/AF'd/exposed by the time we
-        // ask for the preview. Empirically 150 ms covers the common cases.
-        usleep(150_000)
+        if bareCapture {
+            // The mandatory event handshake. Log-and-proceed on the GFX100RF
+            // since it is unverified there — the next real-camera log tells
+            // us whether XApp emits these at all.
+            if let e = awaitEvent(0xC004, since: fireStart, timeout: 4) {
+                log("shutter: got 0xC004 ObjectAdded (p1=\(e.p1))")
+            } else {
+                log("shutter: 0xC004 ObjectAdded NOT seen in 4s — XApp may not emit it (or no event socket)")
+            }
+            if let e = awaitEvent(0xC001, since: fireStart, timeout: 4) {
+                log("shutter: got 0xC001 PreviewAvailable — preview size \(e.p2) B")
+            } else {
+                log("shutter: 0xC001 PreviewAvailable NOT seen in 4s")
+            }
+        } else {
+            usleep(150_000)
+        }
 
         // 0x9022 GetCapturePreview, no params. Camera answers with a data
         // phase carrying the preview JPEG plus a normal response.
@@ -1192,6 +1283,18 @@ public final class FujiXAppSession {
             }
         }
         log("shutter: complete — capture=0x\(String(format: "%04X", captureResp!)), preview=0x\(String(format: "%04X", previewResp!)), \(previewData.count) B preview")
+
+        if bareCapture {
+            // After the preview buffer is drained, the proven recipe expects
+            // 0x400D CaptureComplete — that is the signal the frame is
+            // finalized and a new capture may follow. Its absence is the
+            // fingerprint of a locked shutter.
+            if awaitEvent(0x400D, since: fireStart, timeout: 4) != nil {
+                log("shutter: got 0x400D CaptureComplete — frame finalized")
+            } else {
+                log("shutter: 0x400D CaptureComplete NOT seen in 4s — capture may not be finalized (shutter can lock)")
+            }
+        }
 
         // DRAIN THE PREVIEW BUFFER BEFORE RETURNING.
         //
@@ -1439,15 +1542,23 @@ public final class FujiXAppSession {
     /// Fuji movie start/stop — opcodes 0x9020 InitiateMovieCapture and
     /// 0x9021 TerminateMovieCapture. Camera must already be in a movie-
     /// capable ClientState; XApp liveview (22) works on GFX bodies.
+    /// Transaction id of the last 0x9020 start — 0x9021 stop needs it back.
+    private var movieStartTxid: UInt32 = 0
     public func startMovie() throws {
-        let reply = try transact(0x9020, params: [], readTimeout: 5)
+        // hkr/fuji-cam-wifi-tool commands.cpp:379-401: start = 0x9020 with
+        // two zero params (8 bytes), and STOP must echo the START's
+        // transaction id as its parameter. We were sending 0x9021 with no
+        // param, which is why stop may not have registered.
+        let tx = currentTxid
+        let reply = try transact(0x9020, params: [0, 0], readTimeout: 5)
         try check(reply, "InitiateMovieCapture 0x9020")
-        log("movie: 0x9020 recording started")
+        movieStartTxid = tx
+        log("movie: 0x9020 recording started (txid=\(tx))")
     }
     public func stopMovie() throws {
-        let reply = try transact(0x9021, params: [], readTimeout: 5)
+        let reply = try transact(0x9021, params: [movieStartTxid], readTimeout: 5)
         try check(reply, "TerminateMovieCapture 0x9021")
-        log("movie: 0x9021 recording stopped")
+        log("movie: 0x9021 recording stopped (start txid=\(movieStartTxid))")
     }
 
     public func openSession() throws {
@@ -1948,16 +2059,31 @@ public final class FujiXAppSession {
     public func downloadObject(_ handle: UInt32,
                                 progress: ((Int, Int) -> Void)? = nil) throws -> Data {
         return try batch {
-            // 1. Prologue.
+            // Exact order from libfuji fuji_download_file_ex (fuji.c:790-860):
+            // D227 EnableCorrectFileSize = 1 BEFORE GetObjectInfo, then
+            // D226 CompressSmall = 2, then GetObjectInfo — only with D227=1
+            // does oi.compressed_size report the TRUE size; with D227=0 it
+            // lies as ~100 KB and the download stops truncated. Our old
+            // code set D226=2 but never D227=1, so full-res pulls came back
+            // small. Restore D227=0 in the epilogue.
+            do { try setProp16(0xD227, 1, readTimeout: 3) }
+            catch { log("download: D227=1 prologue failed — \(error.localizedDescription)") }
             do { try setProp16(0xD226, 2, readTimeout: 3) }
             catch { log("download: D226=2 prologue failed — \(error.localizedDescription)") }
 
-            // 2. GetObjectInfo — libfuji requires this for remote_version > 0x20006.
-            //    We ignore the parsed payload; we just need the camera to prep.
-            _ = try? transact(0x1008, params: [handle], readTimeout: 5)
+            // GetObjectInfo — mandatory for remote_version > 0x20006, and
+            // now carries the correct compressed_size (offset 8, u32).
+            var total: UInt32 = 0
+            if let info = try? transact(0x1008, params: [handle], readTimeout: 5),
+               let d = info.data, d.count >= 12 {
+                let declared = Self.u32(d, 8)
+                // 0xFFFFFFFF = the size saturated (files > 4 GB, e.g. long
+                // movies). Don't trust it as a total — fall back to
+                // short-read EOF, or the loop never terminates.
+                total = declared == 0xFFFF_FFFF ? 0 : declared
+                log("download: GetObjectInfo compressed_size = \(declared)\(declared == 0xFFFF_FFFF ? " (saturated >4GB — using short-read EOF)" : " B")")
+            }
 
-            // 3. GetPartialObject loop. Chunk size matches libfuji's
-            //    FUJI_MAX_PARTIAL_OBJECT (typically 1 MB).
             let chunkSize: UInt32 = 1024 * 1024
             var out = Data()
             var offset: UInt32 = 0
@@ -1969,14 +2095,20 @@ public final class FujiXAppSession {
                 guard let d = reply.data, !d.isEmpty else { break }
                 out.append(d)
                 offset += UInt32(d.count)
-                progress?(Int(offset), -1)
-                if d.count < Int(chunkSize) { break }   // last chunk
+                progress?(Int(offset), total > 0 ? Int(total) : -1)
+                // Keepalive: the camera HANGS on all object commands if a
+                // download stalls; libfuji pumps events between partial
+                // reads to keep it live (jank.c:92-171). Cheap D212 poll.
+                _ = try? getProp(0xD212, readTimeout: 2)
+                if total > 0 { if offset >= total { break } }
+                else if d.count < Int(chunkSize) { break }
             }
 
-            // 4. Epilogue.
-            do { try setProp16(0xD226, 2, readTimeout: 3) }
-            catch { log("download: D226=2 epilogue failed — \(error.localizedDescription)") }
+            // Epilogue: restore.
+            try? setProp16(0xD227, 0, readTimeout: 3)
+            try? setProp16(0xD226, 2, readTimeout: 3)
 
+            log("download: pulled \(out.count) B (expected \(total))")
             return out
         }
     }

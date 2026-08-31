@@ -1466,7 +1466,7 @@ final class Session: ObservableObject {
             let d229Before = self.settings[0xD229]
             let result = await Task.detached { [weak self] () -> Result<(Int, Int), Error> in
                 guard let self else { return .failure(FujiPTPError.timeout("session gone")) }
-                do { return .success(try self.ptp.shutter()) }
+                do { return .success(try self.ptp.shutter(bareCapture: true)) }
                 catch { return .failure(error) }
             }.value
             switch result {
@@ -1558,7 +1558,7 @@ final class Session: ObservableObject {
             let d229Before = self.settings[0xD229]
             let result = await Task.detached { [weak self] () -> Result<(Int, Int), Error> in
                 guard let self else { return .failure(FujiPTPError.timeout("session gone")) }
-                do { return .success(try self.ptp.shutter()) }
+                do { return .success(try self.ptp.shutter(bareCapture: false)) }
                 catch { return .failure(error) }
             }.value
             switch result {
@@ -6209,7 +6209,7 @@ struct CommandPalette: View {
             .init(title: "Exposure program → 1 (put aperture on offer)", category: "Exposure", run: { session.setExposureProgram(1) }),
             .init(title: "Exposure program → 4 (put EV on offer)", category: "Exposure", run: { session.setExposureProgram(4) }),
             .init(title: "Instant AF (MF-mode push)", category: "Focus", run: { session.instantAF() }),
-            .init(title: "PTP shutter probe (inert-path research)", category: "Debug", run: { session.shutterPTPProbe() }),
+            .init(title: "Shutter via legacy D208 path (A/B vs bare)", category: "Debug", run: { session.shutterPTPProbe() }),
             .init(title: "EXP1: legacy DF01=5 remote fire", category: "Debug", run: { session.expLegacyRemoteFire() }),
             .init(title: "EXP2: 0x9026 S1-lock + bare 0x100E", category: "Debug", run: { session.expS1LockFire() }),
             .init(title: "EXP3: 0xD039 ReleaseEx arming path", category: "Debug", run: { session.expReleaseExFire() }),
