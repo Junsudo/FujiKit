@@ -243,3 +243,32 @@ COVERAGE / CONFIDENCE NOTES
 ## Coverage gaps
 
 Strong, cross-validated coverage of SoftAP framing/handshake, D212 state poll, object-download correctness (D227/4GB), liveview de-framing, relative-step exposure control, and value encodings — most confirmed by 3-5 independent repos, with vcam as the nearest GFX100II reference implementation. GFX100RF-specific ground truth is thin beyond our own fuji-ptp-notes and fffw's captured GATT (fw 0110): version props (DF24/DF25/DF28), the exact 902B enum sets, and the liveview header LENGTH (sources split 14 vs 18 bytes) should all be verified against a real GFX100RF capture before trusting. The USB slot/recipe surface (0xD18E-0xD1A5, 0xD185 blob) is well documented by us but 0xD1A4 (colour space vs JPEG/HEIF) is disputed and 0xD1A5 unknown. Not investigated here because out of our transports: infra-tether (PCSS 51560 / PC AutoSave 51540-2) and the full BLE health/activity-log surface are catalogued but flagged as future work. No repo covers CoreMediaIO/DAL virtual-camera output on macOS (only a Linux v4l2loopback analog in hkr) — that remains a green-field product direction to scope separately.
+## Repos discovered 2026-09-02 (beyond the original 9)
+
+Found by `gh search repos` + web on the second pass; the first sweeps searched by
+opcode/port markers only and never saw these. Priority as judged by the discovery
+agent; all mirrored (shallow, pinned SHA) for the clean-room build.
+
+Wi-Fi / PTP-IP / XApp-era (bear directly on the SoftAP session):
+- nongxl/fujifilm_camera_remote — ESP32-S3 Wi-Fi PTP/IP remote WITH live view, C++, ships a (Chinese) protocol document
+- gphoto/libgphoto2 — camlibs/ptp2: reference Fuji USB tether AND Fuji PTP/IP (`fujiptpip.c`)
+- tengelmeier/mtp-tools — Lua Wireshark dissector that decodes the Fuji PTP-over-IP framing
+- yabadabu/mini_fuji — dependency-free C framework (+Node/Godot bindings) to discover/control a Fuji over Wi-Fi
+- jacobh/fujifilm-wifi-client-rs — small 2018 Rust client for the legacy Camera Remote protocol (192.168.0.1:55740)
+- petabyt/fudge-legacy-android — predecessor of libfuji; lib/fuji.c holds the older Wi-Fi implementation
+- androidok/Frameport — Android companion for X/GFX (X-T5 first) with a protocol write-up
+- missuo/Koko — Swift BLE geotagging driver; XApp-era BLE pairing
+- fujihack/fujihack — firmware RE; firmware-side PTP handler structures
+- antonyshyn/OpenXWebcam — macOS Swift raw-USB-PTP live view using vendor props (D173/D1xx); USB but same liveview props
+
+USB recipe / slot / X RAW STUDIO protocol (relevant to ~/FujiRecipe):
+- eggricesoy/filmkit (431★, WebUSB TS, USB RAW CONV. opcodes 0x900C/0x900D…), macnow/filmkit-daemon (Go port)
+- ILFforever/fujifilm-ptp-recipes (C1–C7 docs: 0xD18C selector, 0xD18E–0xD1A4 block), ILFforever/FujiSync (Android)
+- AlPeFe/fuji-ptp-core (Rust) + AlPeFe/fuji-ptp-android, sazonovanton/FujiBanks, parth181195/kata (Flutter/libusb), po4yka/fuji-cli (Rust, X-T5, long research doc), petabyt/fp (D185 profile parser)
+- gosku/Filmcase (Django, `recipe_ptp_vectors.json`), p5k369/grawji
+
+Official SDK (USB) — model headers:
+- Scdouglas1999/NINA-Fujifilm-Native-Plugin — `Headers/GFX100SII.h`, `GFX100II.h`, `GFX100S.h`, `X-H2.h`; `CameraConfigs/GFX100SII.json`, `GFX100RF.json`
+- Scdouglas1999/Fujicom — C# SDK wrapper + DLLs; also etra0/fujiset (Nim, enumerates XSDK API function codes), Kub1ga/fujifilm-sdk, lpauloin/Fujibooth, cofonseca/Fujimatic
+
+Owner ruling 2026-09-02: GFX100RF is protocol-identical to GFX100S II (GFX100 II family, X-Processor 5) — vcam's `smoke-gfx100ii.py` profile applies directly.
