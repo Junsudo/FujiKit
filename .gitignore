@@ -28,3 +28,4 @@ baseline_meta.txt
 iclog.txt
 snapA.txt
 *.bak
+dist/

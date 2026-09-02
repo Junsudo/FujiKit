@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>dev.junsu.fujiwireless</string>
+  <key>CFBundleName</key><string>Fuji Wireless</string>
+  <key>CFBundleDisplayName</key><string>Fuji Wireless</string>
+  <key>CFBundleExecutable</key><string>FujiWireless</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Wakes the camera's Wi-Fi so this app can talk to it.</string>
+  <key>NSLocationUsageDescription</key><string>CoreWLAN needs Location Services to name the SSID it is joining.</string>
+  <key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>CoreWLAN needs Location Services to name the SSID it is joining.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Talks to the camera over its local Wi-Fi.</string>
+</dict>
+</plist>
