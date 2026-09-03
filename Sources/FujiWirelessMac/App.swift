@@ -549,10 +549,20 @@ final class Session: ObservableObject {
                                 try self.ptp.setProp(0xDF2A, payload: df2a)
                                 self.ptp.onLog?("liveview: DF2A echoed (\(df2a.count) B)")
                             }
-                            let captureTxid = self.ptp.currentTxid
-                            let reply = try self.ptp.transact(0x101C, params: [0, 0], readTimeout: 10)
-                            self.ptp.onLog?("liveview: InitiateOpenCapture 0x101C → 0x\(String(format: "%04X", reply.code)) (txid=\(captureTxid))")
-                            if reply.ok { self.ptp.lastCaptureTxid = captureTxid }
+                            // Reuse the open capture the bootstrap left live.
+                            // A SECOND 0x101C on a session that already has one
+                            // does not answer: measured as a 10 s timeout, after
+                            // which the camera stopped answering the command
+                            // channel and the next property write returned
+                            // 0x2002 SessionNotOpen.
+                            if self.ptp.hasLiveOpenCapture {
+                                self.ptp.onLog?("liveview: reusing the open capture from bootstrap — not sending a second 0x101C")
+                            } else {
+                                let captureTxid = self.ptp.currentTxid
+                                let reply = try self.ptp.transact(0x101C, params: [0, 0], readTimeout: 10)
+                                self.ptp.onLog?("liveview: InitiateOpenCapture 0x101C → 0x\(String(format: "%04X", reply.code)) (txid=\(captureTxid))")
+                                if reply.ok { self.ptp.lastCaptureTxid = captureTxid }
+                            }
                             self.ptp.drainEvents("mode-switch")
                             self.ptp.drainEvents("mode-switch")
                             // Refetch the capability blob HERE, after

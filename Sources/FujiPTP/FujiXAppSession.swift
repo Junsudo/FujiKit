@@ -68,6 +68,10 @@ public final class FujiXAppSession {
     /// Transaction id used for InitiateOpenCapture — carried across the
     /// event/video connect so TerminateOpenCapture can match it later.
     private var openCaptureTxid: UInt32 = 0
+    /// True while an InitiateOpenCapture is still open. A second 0x101C on a
+    /// session that already has one measured as a 10 s timeout that then took
+    /// the whole command channel down, so callers reuse this one.
+    public var hasLiveOpenCapture: Bool { openCaptureTxid != 0 }
     /// True once the full remote-mode setup has run and sockets are up.
     public private(set) var remoteModeReady = false
     /// True once any transact has timed out mid-read. Every subsequent
@@ -1809,13 +1813,13 @@ public final class FujiXAppSession {
         // Steps 4-7 RESTORED — first attempt to skip them per libfuji XApp
         // guard broke gallery bootstrap on GFX100RF (0x9054 → 0x2009 then
         // stream desynced). Keep the working sequence.
-        let openCaptureTxid = txid
+        let bootTxid = txid
         var openCaptureOK = false
         do {
             let reply = try transact(0x101C, params: [0, 0], readTimeout: 30)
-            log("legacy step 4: InitiateOpenCapture 0x101C → 0x\(String(format: "%04X", reply.code)) (txid=\(openCaptureTxid))")
+            log("legacy step 4: InitiateOpenCapture 0x101C → 0x\(String(format: "%04X", reply.code)) (txid=\(bootTxid))")
             openCaptureOK = reply.ok
-            if openCaptureOK { lastCaptureTxid = openCaptureTxid }
+            if openCaptureOK { lastCaptureTxid = bootTxid; openCaptureTxid = bootTxid }
         } catch {
             log("legacy step 4: InitiateOpenCapture refused (\(error.localizedDescription))")
         }
@@ -1827,13 +1831,22 @@ public final class FujiXAppSession {
 
         drainEvents("step")
 
+        // Step 6 used to send TerminateOpenCapture here. It is removed.
+        //
+        // libfuji terminates the open capture only on the way OUT of liveview
+        // (fuji_end_liveview), never straight after opening it, and it runs no
+        // 0x101C/0x1018 pair at all on the XApp transport. Closing it here left
+        // the session with no capture context, and the SECOND 0x101C — the one
+        // the liveview mode switch sends — then never answered: measured as a
+        // 10 s timeout on the switch, after which the camera stopped answering
+        // the command channel entirely and the next property write came back
+        // 0x2002 SessionNotOpen.
+        //
+        // The open capture from step 4 is left live and recorded in
+        // `openCaptureTxid`, so the liveview entry reuses it instead of asking
+        // for a second one. close() still terminates it.
         if openCaptureOK {
-            do {
-                let reply = try transact(0x1018, params: [openCaptureTxid], readTimeout: 15)
-                log("legacy step 6: TerminateOpenCapture 0x1018 → 0x\(String(format: "%04X", reply.code))")
-            } catch {
-                log("legacy step 6: TerminateOpenCapture refused (\(error.localizedDescription))")
-            }
+            log("legacy step 6: keeping the open capture live (txid=\(bootTxid)) — liveview reuses it")
         }
 
         do {
@@ -1953,57 +1966,48 @@ public final class FujiXAppSession {
             // the first-object slot regardless of what's actually there.
             let sentinel: UInt32 = 0x10000001
 
-            do {
-                let r = try transact(0x9054, params: [sentinel], readTimeout: 5)
-                log("gallery: 0x9054 GetExtensionObjectInfo → 0x\(String(format: "%04X", r.code)) (\(r.data?.count ?? 0) B)")
-                guard r.ok else {
-                    log("gallery: 0x9054 refused (0x\(String(format: "%04X", r.code))) — bailing (retries kill the session)")
-                    return GallerySnapshot(objectCount: nil, handles: [], sentinelThumb: nil)
-                }
-            } catch {
-                log("gallery: 0x9054 failed — \(error.localizedDescription); bailing")
-                return GallerySnapshot(objectCount: nil, handles: [], sentinelThumb: nil)
-            }
-
+            // 0x9054/0x9055 with the sentinel are a PROBE for the newest
+            // object, and 0x9050/0xD22B/0x9053 prime the import view. None of
+            // them enumerate anything: the enumeration is the object count in
+            // 0xD620 and then handles 1..N. A camera whose newest-object slot
+            // is not resolvable answers 0x2009 InvalidObjectHandle here, which
+            // says nothing about how many objects the card holds — so a
+            // failure at any of these steps must NOT abandon the refresh.
+            // Bailing is what made the gallery come back empty on a card that
+            // has pictures on it. (Retrying the SAME opcode still kills the
+            // session; continuing to the NEXT one does not.)
             var sentinelThumb: Data?
-            do {
-                let r = try transact(0x9055, params: [sentinel], readTimeout: 15)
+
+            if let r = try? transact(0x9054, params: [sentinel], readTimeout: 5) {
+                log("gallery: 0x9054 GetExtensionObjectInfo → 0x\(String(format: "%04X", r.code)) (\(r.data?.count ?? 0) B)")
+                if !r.ok { log("gallery: 0x9054 has no newest-object slot — continuing to the real enumeration") }
+            } else {
+                log("gallery: 0x9054 no answer — continuing")
+            }
+
+            if let r = try? transact(0x9055, params: [sentinel], readTimeout: 15) {
                 log("gallery: 0x9055 GetExtensionThumb → 0x\(String(format: "%04X", r.code)) (\(r.data?.count ?? 0) B)")
-                guard r.ok else {
-                    log("gallery: 0x9055 refused — bailing")
-                    return GallerySnapshot(objectCount: nil, handles: [], sentinelThumb: nil)
-                }
-                // The sentinel returns the newest object's thumbnail. Grab it.
-                if let d = r.data, d.count > 100 { sentinelThumb = d }
-            } catch {
-                log("gallery: 0x9055 failed — \(error.localizedDescription); bailing")
-                return GallerySnapshot(objectCount: nil, handles: [], sentinelThumb: nil)
+                if r.ok, let d = r.data, d.count > 100 { sentinelThumb = d }
+            } else {
+                log("gallery: 0x9055 no answer — continuing")
             }
 
-            do {
-                let r = try transact(0x9050, readTimeout: 5)
+            if let r = try? transact(0x9050, readTimeout: 5) {
                 log("gallery: 0x9050 GetImageImportFolders → 0x\(String(format: "%04X", r.code))")
-                guard r.ok else { log("gallery: 0x9050 refused — bailing"); return GallerySnapshot(objectCount: nil, handles: [], sentinelThumb: nil) }
-            } catch {
-                log("gallery: 0x9050 failed — \(error.localizedDescription); bailing")
-                return GallerySnapshot(objectCount: nil, handles: [], sentinelThumb: nil)
+            } else {
+                log("gallery: 0x9050 no answer — continuing")
             }
 
-            do {
-                let d = try getProp(0xD22B, readTimeout: 5)
+            if let d = try? getProp(0xD22B, readTimeout: 5) {
                 log("gallery: D22B read ok (\(d.count) B)")
-            } catch {
-                log("gallery: D22B failed — \(error.localizedDescription); bailing")
-                return GallerySnapshot(objectCount: nil, handles: [], sentinelThumb: nil)
+            } else {
+                log("gallery: D22B no answer — continuing")
             }
 
-            do {
-                let r = try transact(0x9053, params: [0, 30000], readTimeout: 15)
+            if let r = try? transact(0x9053, params: [0, 30000], readTimeout: 15) {
                 log("gallery: 0x9053 GetImageImportDates → 0x\(String(format: "%04X", r.code))")
-                guard r.ok else { log("gallery: 0x9053 refused — bailing"); return GallerySnapshot(objectCount: nil, handles: [], sentinelThumb: nil) }
-            } catch {
-                log("gallery: 0x9053 failed — \(error.localizedDescription); bailing")
-                return GallerySnapshot(objectCount: nil, handles: [], sentinelThumb: nil)
+            } else {
+                log("gallery: 0x9053 no answer — continuing")
             }
 
             var objectCount: UInt32?
