@@ -3370,6 +3370,45 @@ final class Session: ObservableObject {
     /// PTP D208 0x0200 action ACKed but never drove AF on this body
     /// (D209 stayed 0), same inert class as the shoot action. Hold ends
     /// with cancelHalfPress().
+    /// Wi-Fi half-press — the path XApp's own library uses (0x9026 LockS1Lock
+    /// with an AFArea param, released with 0x9027 UnlockS1Lock). Unlike the BLE
+    /// hold this needs no Bluetooth, so it works inside a SoftAP-only session.
+    func halfPressAFWiFi(holdMs: Int = 1200) {
+        guard mode == .liveview, !isBusy else { append("halfpress-wifi: not in liveview or busy"); return }
+        isBusy = true
+        Task { @MainActor in
+            defer { self.isBusy = false }
+            let out = await Task.detached { () -> String in
+                let p = self.ptp
+                var lines: [String] = []
+                do {
+                    let a = try p.lockS1()
+                    lines.append("0x9026 LockS1Lock -> \(String(format: "0x%04X", a))")
+                    usleep(UInt32(holdMs) * 1000)
+                    let b = try p.unlockS1()
+                    lines.append("0x9027 UnlockS1Lock -> \(String(format: "0x%04X", b))")
+                } catch {
+                    lines.append("failed: \(error.localizedDescription)")
+                }
+                return lines.joined(separator: "; ")
+            }.value
+            self.append("halfpress-wifi: \(out)")
+        }
+    }
+
+    /// 0x9030 CancelInitiateCapture — the documented way to unwedge a capture
+    /// the camera accepted but never finished.
+    func cancelCapture() {
+        Task { @MainActor in
+            let out = await Task.detached { () -> String in
+                let p = self.ptp
+                do { return String(format: "0x%04X", try p.cancelInitiateCapture()) }
+                catch { return "failed: \(error.localizedDescription)" }
+            }.value
+            self.append("cancel-capture: 0x9030 -> \(out)")
+        }
+    }
+
     func halfPressAF() {
         guard mode == .liveview else { append("halfpress: not in liveview"); return }
         append("halfpress: BLE focus hold (physical S1)")
@@ -6210,6 +6249,8 @@ struct CommandPalette: View {
             .init(title: "Exposure program → 4 (put EV on offer)", category: "Exposure", run: { session.setExposureProgram(4) }),
             .init(title: "Instant AF (MF-mode push)", category: "Focus", run: { session.instantAF() }),
             .init(title: "Shutter via legacy D208 path (A/B vs bare)", category: "Debug", run: { session.shutterPTPProbe() }),
+            .init(title: "Half-press over Wi-Fi (0x9026/0x9027, XApp path)", category: "Camera", run: { session.halfPressAFWiFi() }),
+            .init(title: "Cancel capture (0x9030) — unwedge a stuck shutter", category: "Camera", run: { session.cancelCapture() }),
             .init(title: "EXP1: legacy DF01=5 remote fire", category: "Debug", run: { session.expLegacyRemoteFire() }),
             .init(title: "EXP2: 0x9026 S1-lock + bare 0x100E", category: "Debug", run: { session.expS1LockFire() }),
             .init(title: "EXP3: 0xD039 ReleaseEx arming path", category: "Debug", run: { session.expReleaseExFire() }),

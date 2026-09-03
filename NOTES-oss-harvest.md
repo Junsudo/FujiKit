@@ -291,3 +291,37 @@ So the RF, the S II and the 100 II share one SDK capability table. This raises
 vcam's GFX100 II profile from "a different body" to "the same capability
 generation" - it still only proves agreement with vcam's author, not the
 firmware, and it is USB SDK evidence, not proof the Wi-Fi surface matches.
+
+## XApp's OWN native library — the authoritative source (found 2026-09-03)
+
+`androidok/Frameport` carries `docs/reference/sources/xapp-native-ptpip.md`: a
+Ghidra decompilation analysis of `libFTLPTPIP.so`, the native PTP/IP library
+inside FUJIFILM XApp 2.7.5. This is Fujifilm's own implementation, so for an
+XApp-era body it outranks every OSS reimplementation. 57 facts, confidence
+tagged. The highest-value ones:
+
+| Fact | Detail | Source ref |
+|---|---|---|
+| **0x100E InitiateCapture takes StorageID + ObjectFormatCode (2 params)** | `FTL_PTP_InitiateCapture`. hkr agrees (8-byte zero payload = 2 zero params). malc0mn/ptp-ip's single param is the outlier | libFTLPTPIP.so.c:3499-3563 |
+| No 0xD208 write before the fire | absent from the whole capture path | — |
+| **0x9022 is NOT in XApp's opcode set** | every 0x9022 citation in Frameport is sourced to fuji-cam-wifi-tool / libfuji, never to the XApp binary | master-constants.md:82 |
+| Half-press = 0x9026 LockS1Lock, ONE uint32 AFArea param | real and used by XApp | libFTLPTPIP.so.c:7319-7357 |
+| Half-release = 0x9027 UnlockS1Lock, five zero params | | libFTLPTPIP.so.c:7362-7397 |
+| Movie 0x9020 = [StorageID, ObjectFormatCode], TransactionID saved; 0x9021 reads it back and zeros the slot | confirms the stop-needs-start-txid fix | libFTLPTPIP.so.c:7097-7219 |
+| 0x1018 TerminateOpenCapture reads the 0x101C TransactionID | | libFTLPTPIP.so.c:6649,6782 |
+| 55741/55742 open LAZILY, only from InitiateOpenCapture / Phase2; retry every 1 s | | libFTLPTPIP.so.c:9911-9944 |
+| Init_Command_Ack status 0x2019 is RETRYABLE: 500 ms x 5 = 2.5 s. Fatal: 0x201D, 0x201E, 0x2000 | | libFTLPTPIP.so.c:9643-9706 |
+| TransactionID counter wraps 0xFFFFFFFF -> 1 (skips -1) | | FTLPTP.so.c:1302-1371 |
+| SessionID is hardcoded 1, never negotiated | | libFTLPTPIP.so.c:2540-2578 |
+| Liveview framing: `secondaryLen` = LE u32 at byte offset 12; JPEG starts at `secondaryLen + 18` | ring buffer 2 x 200000 B | libFTLPTPIP.so.c:13114-13142 |
+| 0x9022 response: 8-byte header, JPEG from offset 8 | hkr + Frameport agree | commands.cpp:425-437 |
+| Function modes: IMAGE_RECEIVE=1, REMOTE=5, NEUTRAL20=6, FW_DATA_TRANSFER=19, IMAGE_VIEW_V2=20, IMAGE_LIVE_VIEW=22 | SetFunctionMode after OpenSession, BUSY 4102 retries 5 x 100 ms | ControlFFIR.java:113-119 |
+| Version codes: Remote=0xDF24, RemotePhotoView=0xDF25, RemotePhotoViewEx=0xDF28, RemoteEx=0xDF2A, GPSSet=0xDF31 | GetFunctionVersion gates capability | ControlFFIR.java:51-59 |
+| New opcodes: 0x9030 CancelInitiateCapture, 0x9060 SetCameraEvent (dataPhase=2, 6-byte payload), 0x9040/41/42 FmSendObjectInfo/Object/PartialObject (phone->camera), 0x9803-0x9805 vendor escape | 39 opcodes total in ExecPTPOperation | ANALYSIS.md:F09-F10 |
+| Trap: the Java enum labels `PORT_THROUGH_SOCK` and `PORT_EVENT_SOCK` are SWAPPED vs native use | following the Java labels connects the wrong channels | — |
+
+Also corrected here: the GFX100RF "undocumented wake UUID" (3B46EC2B /
+0F36EC14) is the documented GPS "Location and Speed" characteristic, a 23-byte
+write. Our 1-byte 0x01 is a truncated record that happens to work. And the RF
+uses the RED-compliant camera-information service A9D2B304, not 117C4142 —
+the SSID/passphrase live in service 4E941240, not in camera-info.

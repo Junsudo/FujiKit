@@ -1203,19 +1203,28 @@ public final class FujiXAppSession {
         }
 
         let fireStart = Date()
-        // 0x100E InitiateCapture. Proven path: single param 0. Legacy path:
-        // (storageId=0, formatCode=0).
+        // 0x100E InitiateCapture with TWO params (StorageID, ObjectFormatCode),
+        // both 0 = camera default store / any format.
+        //
+        // This is what XApp's OWN native library does: FTL_PTP_InitiateCapture
+        // "sends opcode 0x100E with StorageID + ObjectFormatCode parameters"
+        // (androidok/Frameport, Ghidra decompile of libFTLPTPIP.so:3499-3563 —
+        // the actual Fujifilm implementation for XApp-era bodies like ours).
+        // hkr/fuji-cam-wifi-tool agrees: it sends 0x100e with an 8-byte zero
+        // payload, which is the same two zero params on the wire.
+        // malc0mn/ptp-ip is the ONE outlier that sends a single param; an
+        // earlier pass here followed it, which was a regression for an XApp
+        // body. No source writes 0xD208 before the fire.
         let captureTx = txid; txid &+= 1
         var cmd1 = Data()
-        let paramCount = bareCapture ? 1 : 2
-        Self.append32(&cmd1, UInt32(12 + paramCount * 4))
+        Self.append32(&cmd1, UInt32(12 + 8))
         Self.append16(&cmd1, 1)
         Self.append16(&cmd1, 0x100E)
         Self.append32(&cmd1, captureTx)
-        Self.append32(&cmd1, 0)
-        if !bareCapture { Self.append32(&cmd1, 0) }
+        Self.append32(&cmd1, 0)   // StorageID = 0 (camera-chosen store = SD card)
+        Self.append32(&cmd1, 0)   // ObjectFormatCode = 0 (any)
         do { try sendAll(cmd1) } catch { streamDesynced = true; throw error }
-        log("shutter: sent 0x100E InitiateCapture (txid=\(captureTx), \(paramCount) param)")
+        log("shutter: sent 0x100E InitiateCapture (txid=\(captureTx), StorageID=0, ObjectFormatCode=0)")
 
         if bareCapture {
             // The mandatory event handshake. Log-and-proceed on the GFX100RF
@@ -1324,6 +1333,20 @@ public final class FujiXAppSession {
             }
             if previewData.isEmpty {
                 log("shutter: preview never arrived — the camera may still be holding a pending capture, so the stream re-arm can fail")
+            }
+        }
+        // The 0x9022 response carries an 8-byte header before the JPEG
+        // (hkr/fuji-cam-wifi-tool commands.cpp:425-437 skips exactly 8 bytes;
+        // Frameport master-constants.md:82 and transfer-liveview.md:130 say the
+        // same). Detect it by the JPEG SOI marker rather than skipping blind.
+        if previewData.count > 10 {
+            let soi: (UInt8, UInt8) = (0xFF, 0xD8)
+            if !(previewData[previewData.startIndex] == soi.0
+                 && previewData[previewData.startIndex + 1] == soi.1),
+               previewData[previewData.startIndex + 8] == soi.0,
+               previewData[previewData.startIndex + 9] == soi.1 {
+                log("shutter: stripping 8-byte preview header (JPEG SOI at offset 8)")
+                previewData = previewData.dropFirst(8)
             }
         }
         onShutterPreview?(previewData)
@@ -1542,6 +1565,41 @@ public final class FujiXAppSession {
     /// Fuji movie start/stop — opcodes 0x9020 InitiateMovieCapture and
     /// 0x9021 TerminateMovieCapture. Camera must already be in a movie-
     /// capable ClientState; XApp liveview (22) works on GFX bodies.
+    /// Half-shutter press over Wi-Fi — 0x9026 LockS1Lock.
+    ///
+    /// XApp's own native library takes exactly ONE uint32 parameter here, an
+    /// AFArea (androidok/Frameport, Ghidra decompile of libFTLPTPIP.so:7319-7357
+    /// "Half-shutter press simulation. Single AFArea uint32 parameter").
+    /// libfuji names the same opcode LockS1Lock (lib/fujiptp.h:379-395), and
+    /// hkr/fuji-cam-wifi-tool calls it `focus_point`. This is the Wi-Fi
+    /// half-press; it does not need BLE.
+    ///
+    /// Always pair with `unlockS1()` — leaving S1 locked holds AF/AE on the body.
+    @discardableResult
+    public func lockS1(afArea: UInt32 = 0) throws -> UInt16 {
+        let reply = try transact(0x9026, params: [afArea], readTimeout: 5)
+        log("halfpress: 0x9026 LockS1Lock(afArea=0x\(String(format: "%08X", afArea))) -> 0x\(String(format: "%04X", reply.code))")
+        return reply.code
+    }
+
+    /// Half-shutter release — 0x9027 UnlockS1Lock.
+    /// XApp sends five zero parameter slots (libFTLPTPIP.so:7362-7397).
+    @discardableResult
+    public func unlockS1() throws -> UInt16 {
+        let reply = try transact(0x9027, params: [0, 0, 0, 0, 0], readTimeout: 5)
+        log("halfpress: 0x9027 UnlockS1Lock -> 0x\(String(format: "%04X", reply.code))")
+        return reply.code
+    }
+
+    /// Cancel a capture that has been initiated — 0x9030 CancelInitiateCapture
+    /// (libfuji lib/fujiptp.h:379-395). Useful to unwedge a stuck shutter.
+    @discardableResult
+    public func cancelInitiateCapture() throws -> UInt16 {
+        let reply = try transact(0x9030, params: [], readTimeout: 5)
+        log("shutter: 0x9030 CancelInitiateCapture -> 0x\(String(format: "%04X", reply.code))")
+        return reply.code
+    }
+
     /// Transaction id of the last 0x9020 start — 0x9021 stop needs it back.
     private var movieStartTxid: UInt32 = 0
     public func startMovie() throws {
