@@ -272,3 +272,22 @@ Official SDK (USB) — model headers:
 - Scdouglas1999/Fujicom — C# SDK wrapper + DLLs; also etra0/fujiset (Nim, enumerates XSDK API function codes), Kub1ga/fujifilm-sdk, lpauloin/Fujibooth, cofonseca/Fujimatic
 
 Owner ruling 2026-09-02: GFX100RF is protocol-identical to GFX100S II (GFX100 II family, X-Processor 5) — vcam's `smoke-gfx100ii.py` profile applies directly.
+
+## GFX100RF == GFX100S II, verified from the official SDK (2026-09-03)
+
+Owner ruling checked against Scdouglas1999/NINA-Fujifilm-Native-Plugin@67acb50
+(ships the official FUJIFILM X SDK per-model headers and configs):
+
+| Comparison | Result |
+|---|---|
+| GFX100RF.json vs GFX100SII.json | identical except the ModelName string |
+| GFX100SII.h vs GFX100II.h (API_PARAM) | 322 keys, 0 key diffs, 0 value diffs |
+| GFX100SII.h vs GFX100S.h | 59 keys only in SII, 14 value diffs |
+| GFX100SII.h vs GFX100.h | 60 keys only in SII, 18 value diffs |
+| GFX100SII.h vs X-T5.h / X-H2.h | 4 / 10 keys only in SII, 7 value diffs each |
+| RF+SII vs 100 II, only difference | DefaultMinExposure 1/16000 vs 1/32000 |
+
+So the RF, the S II and the 100 II share one SDK capability table. This raises
+vcam's GFX100 II profile from "a different body" to "the same capability
+generation" - it still only proves agreement with vcam's author, not the
+firmware, and it is USB SDK evidence, not proof the Wi-Fi surface matches.
