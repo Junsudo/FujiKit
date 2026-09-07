@@ -1941,23 +1941,31 @@ public final class FujiXAppSession {
 
         drainEvents("step")
 
-        // Step 6 used to send TerminateOpenCapture here. It is removed.
+        // Step 6: TerminateOpenCapture with the bootstrap txid. RESTORED.
         //
-        // libfuji terminates the open capture only on the way OUT of liveview
-        // (fuji_end_liveview), never straight after opening it, and it runs no
-        // 0x101C/0x1018 pair at all on the XApp transport. Closing it here left
-        // the session with no capture context, and the SECOND 0x101C — the one
-        // the liveview mode switch sends — then never answered: measured as a
-        // 10 s timeout on the switch, after which the camera stopped answering
-        // the command channel entirely and the next property write came back
-        // 0x2002 SessionNotOpen.
+        // b3a8dab removed this so the liveview entry could reuse the bootstrap
+        // capture, on the strength of one 2026-09-03 session in which a second
+        // 0x101C hung. That session had an EMPTY card (D222=0) — a different
+        // condition. Every session with pictures on the card that entered
+        // liveview repeatedly (2026-08-22, 2026-08-24, session.log:72752-72957)
+        // ran this exact order: bootstrap 0x101C → 0x1018 → DF00=6 → DF01=20,
+        // then a fresh 0x101C at liveview entry. Keeping the capture open
+        // instead (2026-09-07, 56 objects) made 0x9054 hang forever, then the
+        // liveview DF00 write hung and DF01=22 came back 0x2002.
         //
-        // The open capture from step 4 is left live and recorded in
-        // `openCaptureTxid`, so the liveview entry reuses it instead of asking
-        // for a second one. close() still terminates it.
+        // The open capture is closed here whatever 0x1018 answers, so the
+        // liveview entry always issues its own 0x101C. Nothing in gallery mode
+        // may run with a capture open.
         if openCaptureOK {
-            log("legacy step 6: keeping the open capture live (txid=\(bootTxid)) — liveview reuses it")
+            do {
+                let reply = try transact(0x1018, params: [bootTxid], readTimeout: 15)
+                log("legacy step 6: TerminateOpenCapture 0x1018(txid=\(bootTxid)) → 0x\(String(format: "%04X", reply.code))")
+            } catch {
+                log("legacy step 6: TerminateOpenCapture refused (\(error.localizedDescription)) — continuing, capture treated as closed")
+            }
         }
+        openCaptureTxid = 0
+        lastCaptureTxid = 0
 
         do {
             try setProp16(0xDF00, 6)

@@ -145,6 +145,13 @@ STATE = {
     #   5 af-ok   — D209 AFStatus answers 1, 1, then 0 (focus acquired)
     #   6 af-fail — D209 AFStatus answers 3 (focus failed)
     "d208": 0,                   # last D208 value written; echoed on read-back
+    # Open-capture tracking (LV-01): one 0x101C may be live at a time; the
+    # bootstrap must close its own with 0x1018 before DF01=20, and the
+    # gallery probe 0x9054 must never run while a capture is open.
+    "open_capture_txid": None,
+    # Scripted D212 event lists, popped one per GetProp(0xD212). The first
+    # poll must carry DF00=6 so waitForAccess() completes against the mock.
+    "d212_queue": [[(0xDF00, 6)]],
     "d209_queue": [],            # scripted D209 answers, default value when empty
 }
 
@@ -249,7 +256,10 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         _record_op(f"GET_0x{prop:04X}")
         if prop == 0xDF28:
             STATE["df28_echoed"] = False  # will flip true when set-back arrives
-        if prop == 0xD208:
+        if prop == 0xD212:
+            events = STATE["d212_queue"].pop(0) if STATE["d212_queue"] else []
+            payload = struct.pack("<H", len(events)) + b"".join(struct.pack("<HI", c, v) for c, v in events)
+        elif prop == 0xD208:
             payload = struct.pack("<H", STATE["d208"] & 0xFFFF)
         elif prop == 0xD209 and STATE["d209_queue"]:
             payload = struct.pack("<H", STATE["d209_queue"].pop(0))
@@ -284,6 +294,25 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         _record_op(f"SCENARIO={sc}")
         _send_container(sock, 3, 0x2001, txid)
         print(f"[{now()}] cmd:   → scenario {sc} set + OK")
+    elif code == 0x101C:  # InitiateOpenCapture — one live capture at a time
+        _record_op("InitiateOpenCapture")
+        if STATE["open_capture_txid"] is not None:
+            STATE["gate_violations"].append(
+                f"open-capture: nested 0x101C tx={txid} while tx={STATE['open_capture_txid']} is still open")
+        STATE["open_capture_txid"] = txid
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → InitiateOpenCapture OK (open tx={txid})")
+    elif code == 0x1018:  # TerminateOpenCapture — must name the open txid
+        _record_op("TerminateOpenCapture")
+        want = STATE["open_capture_txid"]
+        got = params[0] if params else None
+        if want is None:
+            STATE["gate_violations"].append(f"open-capture: 0x1018({got}) with no open capture")
+        elif got != want:
+            STATE["gate_violations"].append(f"open-capture: 0x1018({got}) does not match open tx={want}")
+        STATE["open_capture_txid"] = None
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → TerminateOpenCapture OK (closed tx={got})")
     elif code == 0x100E:  # InitiateCapture — no data phase
         _record_op("InitiateCapture")
         STATE["capture_txids"].append(txid)
@@ -308,6 +337,9 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
                 _push_event(0x400D, txid=txid)                     # CaptureComplete
     elif code == 0x9054:  # GetExtensionObjectInfo — gallery re-entry probe
         _record_op(f"GetExtObjInfo(0x{params[0]:08X})")
+        if STATE["open_capture_txid"] is not None:
+            STATE["gate_violations"].append(
+                f"gallery: 0x9054 sent while open capture tx={STATE['open_capture_txid']} is still live")
         if params and params[0] == 0x10000001:
             _check_gallery_reentry_ritual()
         _send_container(sock, 2, code, txid, data=b"\x00" * 142)
@@ -374,6 +406,9 @@ def _wait_and_ack_data_then_response_tracked(sock, code, txid, prop):
         elif prop == 0xDF01:
             STATE["df01"] = v
             _record_op(f"SET_DF01={v}")
+            if v == 20 and STATE["open_capture_txid"] is not None:
+                STATE["gate_violations"].append(
+                    f"bootstrap: DF01=20 written while open capture tx={STATE['open_capture_txid']} is still live")
         elif prop == 0xDF28:
             STATE["df28_echoed"] = True
             _record_op("DF28_ECHO")

@@ -36,6 +36,43 @@ do {
     exit(1)
 }
 
+// ====== XApp bootstrap (LV-01) ======
+// The mock's first D212 poll carries DF00=6 so waitForAccess() returns.
+// The bootstrap must open and then CLOSE its own capture (0x101C → 0x1018
+// with the same txid) before writing DF01=20; the mock flags a still-open
+// capture at DF01=20 or at the 0x9054 probe as a gate violation.
+func mockStateEarly() -> [String: Any]? {
+    guard let r = try? session.transact(0x9FFF, params: [], readTimeout: 3), r.ok, let d = r.data else { return nil }
+    return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+}
+func inOrder(_ ops: [String], _ want: [String]) -> Bool {
+    var j = 0
+    for op in ops where j < want.count && op == want[j] { j += 1 }
+    return j == want.count
+}
+do {
+    let summary = try session.xappSetup(clientState: 20, interface: iface, host: host)
+    print("PASS: xappSetup bootstrap — camera state \(summary.cameraState), skipped \(summary.skipped)")
+} catch {
+    fail("FAIL: xappSetup bootstrap — \(error)")
+}
+if let st = mockStateEarly() {
+    let ops = (st["op_history"] as? [String]) ?? []
+    let violations = (st["gate_violations"] as? [String]) ?? []
+    if inOrder(ops, ["InitiateOpenCapture", "TerminateOpenCapture", "SET_DF00=6", "SET_DF01=20"]) {
+        print("PASS: bootstrap — 0x101C closed by 0x1018 before DF01=20")
+    } else {
+        fail("FAIL: bootstrap — order; got \(ops)")
+    }
+    if violations.contains(where: { $0.contains("DF01=20 written while open capture") }) {
+        fail("FAIL: bootstrap — open capture still live at DF01=20")
+    } else {
+        print("PASS: bootstrap — no open capture at DF01=20")
+    }
+} else {
+    fail("FAIL: bootstrap — mock state unreadable")
+}
+
 // FilmSim get.
 do {
     let d = try session.getProp(0xD001, readTimeout: 2)
