@@ -142,6 +142,10 @@ STATE = {
     "event_sock": None,          # connected 55741 client, if any
     "capture_resp_at": None,     # monotonic time the last 0x100E OK went out
     "preview_delay_ms": None,    # 0x9022 arrival minus capture_resp_at
+    #   5 af-ok   — D209 AFStatus answers 1, 1, then 0 (focus acquired)
+    #   6 af-fail — D209 AFStatus answers 3 (focus failed)
+    "d208": 0,                   # last D208 value written; echoed on read-back
+    "d209_queue": [],            # scripted D209 answers, default value when empty
 }
 
 def _push_event(code, p1=0, p2=0, txid=0):
@@ -245,7 +249,12 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         _record_op(f"GET_0x{prop:04X}")
         if prop == 0xDF28:
             STATE["df28_echoed"] = False  # will flip true when set-back arrives
-        payload = _mock_prop_value(prop)
+        if prop == 0xD208:
+            payload = struct.pack("<H", STATE["d208"] & 0xFFFF)
+        elif prop == 0xD209 and STATE["d209_queue"]:
+            payload = struct.pack("<H", STATE["d209_queue"].pop(0))
+        else:
+            payload = _mock_prop_value(prop)
         _send_container(sock, 2, code, txid, data=payload)
         _send_container(sock, 3, 0x2001, txid)
         print(f"[{now()}] cmd:   → data {len(payload)} B + response OK")
@@ -271,6 +280,7 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         STATE["held_capture"] = None
         STATE["capture_failed"] = False
         STATE["capture_response_sent"] = True
+        STATE["d209_queue"] = {5: [1, 1, 0], 6: [3]}.get(sc, [])
         _record_op(f"SCENARIO={sc}")
         _send_container(sock, 3, 0x2001, txid)
         print(f"[{now()}] cmd:   → scenario {sc} set + OK")
@@ -374,6 +384,7 @@ def _wait_and_ack_data_then_response_tracked(sock, code, txid, prop):
             STATE["d227_zero"] = True
             _record_op("SET_D227=0")
         elif prop == 0xD208:
+            STATE["d208"] = v
             names = {0x0304: "SHOOT", 0x0200: "S1_AF", 0x0004: "CANCEL_S1",
                      0x0500: "BULB_ON", 0x000C: "BULB_OFF",
                      0xA000: "MF_START", 0x0006: "MF_STOP",

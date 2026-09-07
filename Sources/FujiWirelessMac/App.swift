@@ -1476,7 +1476,7 @@ final class Session: ObservableObject {
             let d229Before = self.settings[0xD229]
             let result = await Task.detached { [weak self] () -> Result<(Int, Int), Error> in
                 guard let self else { return .failure(FujiPTPError.timeout("session gone")) }
-                do { return .success(try self.ptp.shutter(bareCapture: true)) }
+                do { return .success(try self.ptp.shutter(recipe: .bare)) }
                 catch { return .failure(error) }
             }.value
             switch result {
@@ -1556,7 +1556,7 @@ final class Session: ObservableObject {
     /// The PTP capture cycle (D208 arm + 0x100E + 0x9022) — measured NOT
     /// to actuate on this body over XApp; kept as a probe for the trigger
     /// hunt. Command palette only.
-    func shutterPTPProbe() {
+    func shutterPTPProbe(recipe: FujiXAppSession.ShutterRecipe = .d208Shoot) {
         guard mode == .liveview, !isBusy else {
             append("shutter: refused — not in liveview or busy")
             return
@@ -1564,11 +1564,11 @@ final class Session: ObservableObject {
         isBusy = true
         Task {
             defer { self.isBusy = false }
-            self.append("shutter: PTP probe firing…")
+            self.append("shutter: PTP probe firing (recipe \(recipe))…")
             let d229Before = self.settings[0xD229]
             let result = await Task.detached { [weak self] () -> Result<(Int, Int), Error> in
                 guard let self else { return .failure(FujiPTPError.timeout("session gone")) }
-                do { return .success(try self.ptp.shutter(bareCapture: false)) }
+                do { return .success(try self.ptp.shutter(recipe: recipe)) }
                 catch { return .failure(error) }
             }.value
             switch result {
@@ -6259,6 +6259,7 @@ struct CommandPalette: View {
             .init(title: "Exposure program → 4 (put EV on offer)", category: "Exposure", run: { session.setExposureProgram(4) }),
             .init(title: "Instant AF (MF-mode push)", category: "Focus", run: { session.instantAF() }),
             .init(title: "Shutter via legacy D208 path (A/B vs bare)", category: "Debug", run: { session.shutterPTPProbe() }),
+            .init(title: "Shutter via D208 S1→AF poll→shoot recipe (libgphoto2; unverified on RF)", category: "Debug", run: { session.shutterPTPProbe(recipe: .d208S1ThenShoot) }),
             .init(title: "Half-press over Wi-Fi (0x9026/0x9027, XApp path)", category: "Camera", run: { session.halfPressAFWiFi() }),
             .init(title: "Cancel capture (0x9030) — unwedge a stuck shutter", category: "Camera", run: { session.cancelCapture() }),
             .init(title: "EXP1: legacy DF01=5 remote fire", category: "Debug", run: { session.expLegacyRemoteFire() }),

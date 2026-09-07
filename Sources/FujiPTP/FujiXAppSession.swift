@@ -1159,10 +1159,29 @@ public final class FujiXAppSession {
     ///   before assuming the body withholds it until 0x9022 (held-response
     ///   fallback). 1.5 s is well above the ~155 ms round trip seen in every
     ///   logged real capture.
+    /// How the shutter is triggered over the command channel.
+    ///   .bare            — 0x100E alone, no D208 write. The recipe every
+    ///                      logged GFX100RF capture used; app default.
+    ///   .d208Shoot       — arm D208 = 0x0304 (SDK Shoot) once, then 0x100E.
+    ///   .d208S1ThenShoot — libgphoto2 camera_fuji_capture: D208 = 0x0200
+    ///                      (S1/AF) + 0x100E, poll D209 AFStatus while 1
+    ///                      (3 = AF failed → cancel with D208 = 0x0004 +
+    ///                      0x100E), then D208 = 0x0304 + 0x100E. UNVERIFIED
+    ///                      on the GFX100RF; opt-in only.
+    public enum ShutterRecipe { case bare, d208Shoot, d208S1ThenShoot }
+
+    /// Compatibility entry: `bareCapture: true` is `.bare`, `false` is `.d208Shoot`.
     public func shutter(readTimeout: TimeInterval = 15, bareCapture: Bool = true,
+                        responseWindow: TimeInterval = 1.5) throws -> (jpegBytes: Int, previewBytes: Int) {
+        try shutter(readTimeout: readTimeout, recipe: bareCapture ? .bare : .d208Shoot,
+                    responseWindow: responseWindow)
+    }
+
+    public func shutter(readTimeout: TimeInterval = 15, recipe: ShutterRecipe,
                         responseWindow: TimeInterval = 1.5) throws -> (jpegBytes: Int, previewBytes: Int) {
         ioLock.lock()
         defer { ioLock.unlock() }
+        let bareCapture = recipe == .bare
         if streamDesynced {
             throw FujiPTPError.timeout("shutter: session marked desynced")
         }
@@ -1208,33 +1227,32 @@ public final class FujiXAppSession {
         // bodies; UNVERIFIED on GFX100RF, so the event waits log-and-proceed
         // rather than hard-fail. bareCapture=false keeps the old D208 path
         // for A/B comparison.
-        if !bareCapture {
-            do {
-                let armTx = txid; txid &+= 1
-                var arm = Data()
-                Self.append32(&arm, UInt32(12 + 4))
-                Self.append16(&arm, 1)
-                Self.append16(&arm, 0x1016)
-                Self.append32(&arm, armTx)
-                Self.append32(&arm, UInt32(0xD208))
-                try sendAll(arm)
-                var armData = Data()
-                Self.append32(&armData, UInt32(12 + 2))
-                Self.append16(&armData, 2)
-                Self.append16(&armData, 0x1016)
-                Self.append32(&armData, armTx)
-                var shootLE = UInt16(0x0304).littleEndian
-                armData.append(Data(bytes: &shootLE, count: 2))
-                try sendAll(armData)
-                let armLen = try recvExactly(4)
-                let armLength = Int(Self.u32(armLen, 0))
-                _ = try recvExactly(armLength - 4)
-                log("shutter: armed 0xD208 = 0x0304 SDK_Shoot (legacy path)")
-            } catch {
-                streamDesynced = true; throw error
+        switch recipe {
+        case .bare:
+            log("shutter: bare 0x100E path (no D208) — the recipe every logged GFX100RF capture used")
+        case .d208Shoot:
+            try armD208Verified(0x0304, "SDK_Shoot")
+        case .d208S1ThenShoot:
+            // libgphoto2 camera_fuji_capture (camlibs/ptp2/library.c:5378-5411),
+            // reproduced byte-for-byte by yabadabu/mini_fuji on an X-T2 over
+            // Wi-Fi. UNVERIFIED on the GFX100RF — opt-in only.
+            try armD208Verified(0x0200, "ShootS1 (AF)")
+            let s1 = try transact(0x100E, params: [0, 0], readTimeout: 5)
+            try check(s1, "InitiateCapture (S1)")
+            let afDeadline = Date().addingTimeInterval(5)
+            var af = afStatus()
+            while af == 1, Date() < afDeadline {
+                Thread.sleep(forTimeInterval: 0.05)
+                af = afStatus()
             }
-        } else {
-            log("shutter: bare 0x100E path (no D208) — the proven Wi-Fi recipe")
+            log("shutter: D209 AFStatus = \(af.map(String.init) ?? "unreadable") after S1")
+            if af == 3 {
+                log("shutter: AF FAILED (D209 = 3) — cancelling S1 with D208 = 0x0004 + 0x100E, not shooting")
+                try? armD208Verified(0x0004, "CancelS1")
+                _ = try? transact(0x100E, params: [0, 0], readTimeout: 5)
+                throw FujiPTPError.timeout("AF failed (D209 = 3) — S1 cancelled, shutter not released")
+            }
+            try armD208Verified(0x0304, "ShootS2toS0")
         }
 
         let fireStart = Date()
@@ -1438,13 +1456,47 @@ public final class FujiXAppSession {
     ///   0xA000 MF start / 0x0006 MF stop — continuous MF drive
     ///   0x9300 AF start / 0x0005 AF stop — continuous AF drive
     /// Sourced from libgphoto2 config.c fuji_action[] table.
-    public func cameraAction(_ code: UInt16, fire: Bool = true) throws {
+    /// Writes D208 and verifies the read-back. On this body D208 writes can
+    /// be ACKed and dropped (see cameraAction), and 0x100E executes whatever
+    /// was armed LAST — so an unverified arm must never be fired.
+    private func armD208Verified(_ code: UInt16, _ name: String) throws {
+        try writeD208(code, String(format: "D208 = 0x%04X %@", code, name))
+        let back = try? getProp(0xD208, readTimeout: 2)
+        let armed: UInt16? = (back?.count ?? 0) >= 2
+            ? back!.withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) }.littleEndian
+            : nil
+        guard armed == code else {
+            let seen = armed.map { String(format: "0x%04X", $0) } ?? "empty"
+            log(String(format: "shutter: D208 = 0x%04X %@ did NOT land (read-back %@) — refusing to fire", code, name, seen))
+            throw FujiPTPError.timeout(String(format: "D208 arm 0x%04X (%@) could not be verified on this session", code, name))
+        }
+        log(String(format: "shutter: armed D208 = 0x%04X %@ (verified)", code, name))
+    }
+
+    /// D209 AFStatus as a u16, nil when unreadable. libgphoto2 polls while
+    /// it reads 1 and treats 3 as AF failure; the GFX100 II dump also shows
+    /// 4 with an empty enumeration, so unknown values are not failures.
+    private func afStatus() -> UInt16? {
+        guard let d = try? getProp(0xD209, readTimeout: 2), d.count >= 2 else { return nil }
+        return d.withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) }.littleEndian
+    }
+
+    /// Raw D208 write (two-packet 0x1016), no read-back.
+    private func writeD208(_ code: UInt16, _ what: String) throws {
         var payload = Data()
         var le = code.littleEndian
         payload.append(Data(bytes: &le, count: 2))
         let reply = try transact(0x1016, params: [UInt32(0xD208)], dataOut: payload, readTimeout: 3)
-        try check(reply, String(format: "cameraaction 0x%04X", code))
-        log(String(format: "action: 0xD208 = 0x%04X (armed)", code))
+        try check(reply, what)
+    }
+
+    public func cameraAction(_ code: UInt16, fire: Bool = true) throws {
+        guard fire else {
+            // Caller pairs this arm with its own 0x100E (bulb sequence).
+            try writeD208(code, String(format: "cameraaction 0x%04X", code))
+            log(String(format: "action: 0xD208 = 0x%04X (armed, unverified)", code))
+            return
+        }
         // DANGER, MEASURED: 0x100E executes whatever value 0xD208 currently
         // holds. 0xD208 is not in this camera's advertised property set, so
         // its writes are ACKed and dropped — which leaves the LAST value
@@ -1454,16 +1506,7 @@ public final class FujiXAppSession {
         // happened when AF-L took a frame. So: verify the arm actually
         // landed before firing, and refuse to fire when it cannot be
         // verified.
-        guard fire else { return }
-        let back = try? getProp(0xD208, readTimeout: 2)
-        let armed: UInt16? = (back?.count ?? 0) >= 2
-            ? back!.withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) }.littleEndian
-            : nil
-        guard let armed, armed == code else {
-            log(String(format: "action: 0x%04X NOT fired — 0xD208 read-back %@; firing 0x100E now would execute the previously armed action (a capture), not this one",
-                       code, armed.map { String(format: "0x%04X", $0) } ?? "empty"))
-            throw FujiPTPError.timeout(String(format: "camera action 0x%04X could not be armed on this session", code))
-        }
+        try armD208Verified(code, String(format: "cameraaction 0x%04X", code))
         let cap = try transact(0x100E, params: [0, 0], readTimeout: 5)
         try check(cap, "InitiateCapture (fire cameraaction)")
         log(String(format: "action: 0x100E fired action 0x%04X", code))

@@ -253,6 +253,58 @@ if setScenario(4) {
 } else {
     fail("FAIL: shutter scenario emit-events — could not set scenario 4")
 }
+// ====== D208 opt-in recipe (SHUTTER-04) ======
+// The mock echoes D208 on read-back and scripts D209: scenario 5 answers
+// 1,1,0 (focus acquired), scenario 6 answers 3 (AF failed).
+func containsInOrder(_ ops: [String], _ want: [String]) -> Bool {
+    var j = 0
+    for op in ops where j < want.count && op == want[j] { j += 1 }
+    return j == want.count
+}
+if setScenario(5) {
+    do {
+        let r = try session.shutter(readTimeout: 5, recipe: .d208S1ThenShoot)
+        print("PASS: recipe d208S1ThenShoot — fired, preview \(r.previewBytes) B")
+    } catch {
+        fail("FAIL: recipe d208S1ThenShoot — \(error)")
+    }
+    let ops = opsSinceScenario(5)
+    let want = ["ACTION_S1_AF", "InitiateCapture", "GET_0xD209", "ACTION_SHOOT", "InitiateCapture"]
+    if containsInOrder(ops, want) {
+        print("PASS: recipe d208S1ThenShoot — op order \(want.joined(separator: " → "))")
+    } else {
+        fail("FAIL: recipe d208S1ThenShoot — op order; got \(ops)")
+    }
+} else {
+    fail("FAIL: recipe d208S1ThenShoot — could not set scenario 5")
+}
+if setScenario(6) {
+    do {
+        _ = try session.shutter(readTimeout: 5, recipe: .d208S1ThenShoot)
+        fail("FAIL: recipe af-fail — shutter succeeded although D209 reported 3")
+    } catch {
+        print("PASS: recipe af-fail — shutter threw: \(error.localizedDescription)")
+    }
+    let ops = opsSinceScenario(6)
+    if containsInOrder(ops, ["ACTION_S1_AF", "InitiateCapture", "GET_0xD209", "ACTION_CANCEL_S1", "InitiateCapture"])
+        && !ops.contains("ACTION_SHOOT") {
+        print("PASS: recipe af-fail — CANCEL_S1 fired, no SHOOT")
+    } else {
+        fail("FAIL: recipe af-fail — no CANCEL_S1 (or SHOOT leaked); got \(ops)")
+    }
+} else {
+    fail("FAIL: recipe af-fail — could not set scenario 6")
+}
+// Default recipe must not touch D208 at all.
+if setScenario(0) {
+    _ = try? session.shutter(readTimeout: 5)
+    let ops = opsSinceScenario(0)
+    if ops.contains(where: { $0.hasPrefix("ACTION_") || $0 == "SET_0xD208" }) {
+        fail("FAIL: default recipe wrote D208; got \(ops)")
+    } else {
+        print("PASS: default recipe leaves D208 alone")
+    }
+}
 _ = setScenario(0)
 
 // ====== Extended wire tests ======
