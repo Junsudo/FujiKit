@@ -3,6 +3,8 @@ import Foundation
 import FujiPTP
 
 let session = FujiXAppSession()
+var failures = 0
+func fail(_ message: String) { print(message); failures += 1 }
 session.onLog = { print("[log] \($0)") }
 
 let host = ProcessInfo.processInfo.environment["FUJI_MOCK_HOST"] ?? "127.0.0.1"
@@ -13,7 +15,7 @@ do {
     try session.connect(host: host, port: 55740, interface: iface, timeout: 3)
     print("PASS: TCP connected")
 } catch {
-    print("FAIL: connect — \(error)")
+    fail("FAIL: connect — \(error)")
     exit(1)
 }
 
@@ -21,7 +23,7 @@ do {
     let camName = try session.initHandshake(deviceName: "FujiWirelessMac", timeout: 5)
     print("PASS: init handshake — camera name=\(camName)")
 } catch {
-    print("FAIL: initHandshake — \(error)")
+    fail("FAIL: initHandshake — \(error)")
     exit(1)
 }
 
@@ -29,7 +31,7 @@ do {
     try session.openSession()
     print("PASS: OpenSession (0x1002)")
 } catch {
-    print("FAIL: OpenSession — \(error)")
+    fail("FAIL: OpenSession — \(error)")
     exit(1)
 }
 
@@ -38,7 +40,7 @@ do {
     let d = try session.getProp(0xD001, readTimeout: 2)
     print("PASS: GetPropValue 0xD001 → \(d.count) B [\(d.map { String(format: "%02x", $0) }.joined())]")
 } catch {
-    print("FAIL: getProp 0xD001 — \(error)")
+    fail("FAIL: getProp 0xD001 — \(error)")
 }
 
 // FilmSim descriptor.
@@ -46,7 +48,7 @@ do {
     let cur = try session.getPropDesc(0xD001, readTimeout: 2)
     print("PASS: GetPropDesc 0xD001 → current=\(cur ?? -1)")
 } catch {
-    print("FAIL: getPropDesc 0xD001 — \(error)")
+    fail("FAIL: getPropDesc 0xD001 — \(error)")
 }
 
 // FilmSim set — write value 3.
@@ -57,7 +59,7 @@ do {
     try session.setProp(0xD001, payload: payload, readTimeout: 2)
     print("PASS: SetPropValue 0xD001 = 3")
 } catch {
-    print("FAIL: setProp 0xD001 — \(error)")
+    fail("FAIL: setProp 0xD001 — \(error)")
 }
 
 // AF area write (0xD395 STR 12B).
@@ -65,7 +67,7 @@ do {
     try session.setFocusArea(h: 1, v: -2, size: 3)
     print("PASS: setFocusArea h=1 v=-2 size=3")
 } catch {
-    print("FAIL: setFocusArea — \(error)")
+    fail("FAIL: setFocusArea — \(error)")
 }
 
 // MF: 0xD171 is an absolute INT16 pulse position, so a drive is
@@ -103,7 +105,7 @@ do {
     try session.stopMovie()
     print("PASS: stopMovie 0x9021")
 } catch {
-    print("FAIL: movie — \(error)")
+    fail("FAIL: movie — \(error)")
 }
 
 // Shutter round-trip.
@@ -111,7 +113,7 @@ do {
     let r = try session.shutter(readTimeout: 5)
     print("PASS: shutter — preview \(r.previewBytes) B")
 } catch {
-    print("FAIL: shutter — \(error)")
+    fail("FAIL: shutter — \(error)")
 }
 
 // ====== Extended wire tests ======
@@ -123,7 +125,7 @@ do {
     try session.bulb(seconds: 0.05)  // real-time verification; ultra short
     print("PASS: bulb 0.05 s")
 } catch {
-    print("FAIL: bulb — \(error)")
+    fail("FAIL: bulb — \(error)")
 }
 
 // DR-priority pre-write gate. Camera enforces D02E=0 before writing D320/D321.
@@ -139,7 +141,7 @@ do {
     try session.setProp(0xD320, payload: p2)
     print("PASS: DR + HL tone raw writes")
 } catch {
-    print("FAIL: DR/HL tone writes — \(error)")
+    fail("FAIL: DR/HL tone writes — \(error)")
 }
 
 // Continuous AF drive start/stop.
@@ -163,7 +165,7 @@ do {
     }
     print("PASS: recipe multi-write (\(recipe.count) props)")
 } catch {
-    print("FAIL: recipe multi-write — \(error)")
+    fail("FAIL: recipe multi-write — \(error)")
 }
 
 // Aspect ratio write.
@@ -173,7 +175,7 @@ do {
     try session.setProp(0xD241, payload: pl)
     print("PASS: aspect ratio → 16:9")
 } catch {
-    print("FAIL: aspect — \(error)")
+    fail("FAIL: aspect — \(error)")
 }
 
 // AE lock.
@@ -183,7 +185,7 @@ do {
     try session.setProp(0xD213, payload: pl)
     print("PASS: AE lock on")
 } catch {
-    print("FAIL: AE lock — \(error)")
+    fail("FAIL: AE lock — \(error)")
 }
 
 // Face detection.
@@ -193,7 +195,7 @@ do {
     try session.setProp(0xD020, payload: pl)
     print("PASS: face detection = Weak")
 } catch {
-    print("FAIL: face — \(error)")
+    fail("FAIL: face — \(error)")
 }
 
 // Long-exposure NR.
@@ -203,7 +205,7 @@ do {
     try session.setProp(0xD322, payload: pl)
     print("PASS: long NR")
 } catch {
-    print("FAIL: long NR — \(error)")
+    fail("FAIL: long NR — \(error)")
 }
 
 // Gallery re-entry ritual — libfuji's fuji_config_image_gallery order.
@@ -223,10 +225,10 @@ do {
     if probe.ok {
         print("PASS: gallery re-entry ritual — 0x9054 sentinel accepted")
     } else {
-        print("FAIL: gallery re-entry ritual — 0x9054 got 0x\(String(format: "%04X", probe.code))")
+        fail("FAIL: gallery re-entry ritual — 0x9054 got 0x\(String(format: "%04X", probe.code))")
     }
 } catch {
-    print("FAIL: gallery re-entry ritual — \(error)")
+    fail("FAIL: gallery re-entry ritual — \(error)")
 }
 
 // getPropDesc for an empty prop returns nil rather than crashing.
@@ -234,8 +236,35 @@ do {
     let cur = try session.getPropDesc(0xD023, readTimeout: 2)
     print(cur == nil ? "PASS: empty desc → nil" : "PASS: empty desc → \(cur!)")
 } catch {
-    print("FAIL: empty getPropDesc — \(error)")
+    fail("FAIL: empty getPropDesc — \(error)")
+}
+
+// Mock state probe — the mock's sequence-gate verdict must reach this
+// process's exit code, otherwise gate violations only ever land in the
+// mock's stdout. 0x9FFF GetMockState is a test-only control opcode that
+// returns {op_history, gate_violations, capture_txids} as UTF-8 JSON.
+do {
+    let r = try session.transact(0x9FFF, params: [], readTimeout: 3)
+    guard r.ok, let d = r.data, !d.isEmpty,
+          let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+          let violations = obj["gate_violations"] as? [String] else {
+        fail("FAIL: mock state probe — no JSON state from 0x9FFF (rc=0x\(String(format: "%04X", r.code)), \(r.data?.count ?? 0) B)")
+        throw FujiPTPError.timeout("mock state probe")
+    }
+    if violations.isEmpty {
+        print("PASS: mock state — 0 gate violations (\((obj["op_history"] as? [String])?.count ?? 0) ops)")
+    } else {
+        for v in violations { print("  ✗ \(v)") }
+        fail("FAIL: mock state — \(violations.count) gate violation(s)")
+    }
+} catch {
+    // already counted above
 }
 
 session.close()
 print("=== all tests done ===")
+if failures > 0 {
+    print("=== \(failures) mock test FAILURE(S) ===")
+    exit(1)
+}
+exit(0)

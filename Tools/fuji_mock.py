@@ -28,6 +28,7 @@ import struct
 import threading
 import time
 import sys
+import json
 
 CMD_PORT = 55740
 EVT_PORT = 55741
@@ -72,6 +73,9 @@ OPCODES = {
     0x9053: "GetImageImportDates",
     0x9054: "GetExtensionObjectInfo",
     0x9055: "GetExtensionThumb",
+    # Test-only control opcodes (never sent to a real camera; the FujiPTP
+    # library has no constant for them — only fuji-mock-test calls them).
+    0x9FFF: "GetMockState",
 }
 
 # --- one-frame handler -------------------------------------------------------
@@ -245,6 +249,16 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         _send_container(sock, 2, code, txid, data=b"\x00" * 142)
         _send_container(sock, 3, 0x2001, txid)
         print(f"[{now()}] cmd:   → gallery info stub 142 B + OK")
+    elif code == 0x9FFF:  # GetMockState — test-only: gate verdict as JSON
+        _check_bulb_sequence()
+        payload = json.dumps({
+            "op_history": STATE["op_history"],
+            "gate_violations": STATE["gate_violations"],
+            "capture_txids": STATE["capture_txids"],
+        }).encode("utf-8")
+        _send_container(sock, 2, code, txid, data=payload)
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → mock state {len(payload)} B ({len(STATE['gate_violations'])} violations) + OK")
     elif code == 0x9022:  # GetCapturePreview
         payload = b"\xff\xd8" + b"\x00" * 100 + b"\xff\xd9"
         _send_container(sock, 2, code, txid, data=payload)
