@@ -1317,18 +1317,20 @@ public final class FujiXAppSession {
         }
 
         if bareCapture && !heldResponseFallback {
-            // The X-T1-era event handshake. Log-and-proceed on the GFX100RF
-            // since it is unverified there — the next real-camera log tells
-            // us whether XApp emits these at all.
-            if let e = awaitEvent(0xC004, since: fireStart, timeout: 4) {
+            // The X-T1-era event handshake (0xC004 ObjectAdded, 0xC001
+            // PreviewAvailable). Real modern bodies advertise only 0xC006
+            // (libgphoto2 cameras/fuji-xt4.txt), so these are an observation,
+            // not a requirement: one short window for both, log what came,
+            // and move on. Serialising two 4 s waits cost 8 s per shot on a
+            // body that never sends them.
+            let evDeadline = Date().addingTimeInterval(1.5)
+            if let e = awaitEvent(0xC004, since: fireStart, timeout: max(0, evDeadline.timeIntervalSinceNow)) {
                 log("shutter: got 0xC004 ObjectAdded (p1=\(e.p1))")
-            } else {
-                log("shutter: 0xC004 ObjectAdded NOT seen in 4s — XApp may not emit it (or no event socket)")
             }
-            if let e = awaitEvent(0xC001, since: fireStart, timeout: 4) {
+            if let e = awaitEvent(0xC001, since: fireStart, timeout: max(0, evDeadline.timeIntervalSinceNow)) {
                 log("shutter: got 0xC001 PreviewAvailable — preview size \(e.p2) B")
             } else {
-                log("shutter: 0xC001 PreviewAvailable NOT seen in 4s")
+                log("shutter: no X-T1-era capture events (0xC004/0xC001) within 1.5s — expected on a body that advertises 0xC006 only")
             }
         } else if !bareCapture && !heldResponseFallback {
             usleep(150_000)
@@ -1367,10 +1369,10 @@ public final class FujiXAppSession {
             // 0x400D CaptureComplete — that is the signal the frame is
             // finalized and a new capture may follow. Its absence is the
             // fingerprint of a locked shutter.
-            if awaitEvent(0x400D, since: fireStart, timeout: 4) != nil {
+            if awaitEvent(0x400D, since: fireStart, timeout: 1.0) != nil {
                 log("shutter: got 0x400D CaptureComplete — frame finalized")
             } else {
-                log("shutter: 0x400D CaptureComplete NOT seen in 4s — capture may not be finalized (shutter can lock)")
+                log("shutter: no 0x400D CaptureComplete within 1.0s — its absence is expected on this body, not diagnostic")
             }
         }
 

@@ -109,10 +109,19 @@ do {
     fail("FAIL: movie — \(error)")
 }
 
-// Shutter round-trip.
+// Shutter round-trip. The mock emits no events here, so this also bounds
+// the event-wait window: a body that never sends 0xC004/0xC001/0x400D
+// must not cost more than the capped windows (1.5 s + 1.0 s) per shot.
 do {
+    let t0 = Date()
     let r = try session.shutter(readTimeout: 5)
-    print("PASS: shutter — preview \(r.previewBytes) B")
+    let elapsed = Date().timeIntervalSince(t0)
+    print("PASS: shutter — preview \(r.previewBytes) B in \(String(format: "%.1f", elapsed)) s")
+    if elapsed < 4.0 {
+        print("PASS: shutter elapsed \(String(format: "%.1f", elapsed)) s (limit 4.0)")
+    } else {
+        fail("FAIL: shutter elapsed \(String(format: "%.1f", elapsed)) s (limit 4.0)")
+    }
 } catch {
     fail("FAIL: shutter — \(error)")
 }
@@ -208,6 +217,41 @@ if setScenario(3) {
     }
 } else {
     fail("FAIL: shutter scenario preview-rc — could not set scenario 3")
+}
+// Scenario 4: the body emits the X-T1-era events. With the 55741 drainer
+// running, shutter must see them and send 0x9022 promptly instead of
+// sitting out the whole window.
+do {
+    try session.openLiveviewSockets(interface: iface, host: host)
+    print("PASS: liveview aux sockets opened against the mock")
+} catch {
+    fail("FAIL: openLiveviewSockets — \(error)")
+}
+if setScenario(4) {
+    let before = logLines.count
+    do {
+        let r = try session.shutter(readTimeout: 5)
+        print("PASS: shutter scenario emit-events — preview \(r.previewBytes) B")
+    } catch {
+        fail("FAIL: shutter scenario emit-events — \(error)")
+    }
+    let newLogs = logLines[before...]
+    if newLogs.contains(where: { $0.contains("got 0xC004") }) {
+        print("PASS: shutter scenario emit-events — 0xC004 seen by shutter")
+    } else {
+        fail("FAIL: shutter scenario emit-events — shutter never saw 0xC004")
+    }
+    if let delay = mockState()?["preview_delay_ms"] as? Int {
+        if delay < 1000 {
+            print("PASS: shutter scenario emit-events — 0x9022 sent \(delay) ms after the 0x100E response (limit 1000)")
+        } else {
+            fail("FAIL: shutter scenario emit-events — 0x9022 sent \(delay) ms after the 0x100E response (limit 1000)")
+        }
+    } else {
+        fail("FAIL: shutter scenario emit-events — mock reported no preview_delay_ms")
+    }
+} else {
+    fail("FAIL: shutter scenario emit-events — could not set scenario 4")
 }
 _ = setScenario(0)
 

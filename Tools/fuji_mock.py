@@ -138,7 +138,25 @@ STATE = {
     "held_capture": None,       # txid of a withheld 0x100E response (scenario 2)
     "capture_failed": False,    # scenario 1: last 0x100E was refused
     "capture_response_sent": True,
+    #   4 emit-events — after the 0x100E OK, push 0xC004/0xC001/0x400D on 55741
+    "event_sock": None,          # connected 55741 client, if any
+    "capture_resp_at": None,     # monotonic time the last 0x100E OK went out
+    "preview_delay_ms": None,    # 0x9022 arrival minus capture_resp_at
 }
+
+def _push_event(code, p1=0, p2=0, txid=0):
+    """Fuji event container on 55741 (malc0mn FujiEventPacket): u32 len |
+    u16 DataPhase=4 | u16 EventCode | u32 Amount=1 | u32 TxID | u32 P1..P3."""
+    sock = STATE["event_sock"]
+    if sock is None:
+        print(f"[{now()}] evt:   (no event client — 0x{code:04X} not sent)")
+        return
+    body = struct.pack("<HHIIIII", 4, code, 1, txid, p1, p2, 0)
+    try:
+        sock.sendall(struct.pack("<I", 4 + len(body)) + body)
+        print(f"[{now()}] evt:   → event 0x{code:04X} p1={p1} p2={p2}")
+    except OSError as e:
+        print(f"[{now()}] evt:   send failed: {e}")
 
 def _record_op(name):
     STATE["op_history"].append(name)
@@ -272,7 +290,12 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         else:
             STATE["capture_response_sent"] = True
             _send_container(sock, 3, 0x2001, txid)
+            STATE["capture_resp_at"] = time.monotonic()
             print(f"[{now()}] cmd:   → InitiateCapture OK")
+            if sc == 4:
+                _push_event(0xC004, p1=0x00000042, txid=txid)      # ObjectAdded
+                _push_event(0xC001, p2=104, txid=txid)             # PreviewAvailable
+                _push_event(0x400D, txid=txid)                     # CaptureComplete
     elif code == 0x9054:  # GetExtensionObjectInfo — gallery re-entry probe
         _record_op(f"GetExtObjInfo(0x{params[0]:08X})")
         if params and params[0] == 0x10000001:
@@ -286,6 +309,7 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
             "op_history": STATE["op_history"],
             "gate_violations": STATE["gate_violations"],
             "capture_txids": STATE["capture_txids"],
+            "preview_delay_ms": STATE["preview_delay_ms"],
         }).encode("utf-8")
         _send_container(sock, 2, code, txid, data=payload)
         _send_container(sock, 3, 0x2001, txid)
@@ -293,6 +317,9 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
     elif code == 0x9022:  # GetCapturePreview
         _record_op("GetCapturePreview")
         sc = STATE["scenario"]
+        if STATE["capture_resp_at"] is not None:
+            STATE["preview_delay_ms"] = int((time.monotonic() - STATE["capture_resp_at"]) * 1000)
+            print(f"[{now()}] cmd:   (0x9022 arrived {STATE['preview_delay_ms']} ms after the 0x100E response)")
         if STATE["capture_failed"]:
             STATE["gate_violations"].append(
                 "capture: 0x9022 sent after 0x100E was refused (client did not honour the response code)")
@@ -441,6 +468,7 @@ def handle_aux(sock, name):
                 sock.sendall(packet)
                 time.sleep(0.03)  # 30 fps
         else:
+            STATE["event_sock"] = sock
             while sock.recv(4096):
                 pass
     except OSError as e:
