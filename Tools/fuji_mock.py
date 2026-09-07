@@ -75,6 +75,7 @@ OPCODES = {
     0x9055: "GetExtensionThumb",
     # Test-only control opcodes (never sent to a real camera; the FujiPTP
     # library has no constant for them — only fuji-mock-test calls them).
+    0x9FFE: "SetMockScenario",
     0x9FFF: "GetMockState",
 }
 
@@ -128,6 +129,15 @@ STATE = {
     "op_history": [],   # opcode sequence
     "gate_violations": [],
     "capture_txids": [],  # for shutter hold+drain matching
+    # Shutter scenarios (set via 0x9FFE param0):
+    #   0 default  — 0x100E answered 0x2001 immediately
+    #   1 capture-rc — 0x100E answered 0x2019 DeviceBusy; a following 0x9022 is a gate violation
+    #   2 hold     — 0x100E response withheld until 0x9022 arrives (X-T1 held-response hypothesis)
+    #   3 preview-rc — 0x9022 answered 0x2019 with no data phase
+    "scenario": 0,
+    "held_capture": None,       # txid of a withheld 0x100E response (scenario 2)
+    "capture_failed": False,    # scenario 1: last 0x100E was refused
+    "capture_response_sent": True,
 }
 
 def _record_op(name):
@@ -237,11 +247,32 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         _send_container(sock, 2, code, txid, data=payload)
         _send_container(sock, 3, 0x2001, txid)
         print(f"[{now()}] cmd:   → mock DeviceInfo {len(payload)} B + OK")
-    elif code == 0x100E:  # InitiateCapture — no data phase, immediate OK
+    elif code == 0x9FFE:  # SetMockScenario — test-only
+        sc = params[0] if params else 0
+        STATE["scenario"] = sc
+        STATE["held_capture"] = None
+        STATE["capture_failed"] = False
+        STATE["capture_response_sent"] = True
+        _record_op(f"SCENARIO={sc}")
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → scenario {sc} set + OK")
+    elif code == 0x100E:  # InitiateCapture — no data phase
         _record_op("InitiateCapture")
         STATE["capture_txids"].append(txid)
-        _send_container(sock, 3, 0x2001, txid)
-        print(f"[{now()}] cmd:   → InitiateCapture OK")
+        sc = STATE["scenario"]
+        if sc == 1:
+            STATE["capture_failed"] = True
+            STATE["capture_response_sent"] = True
+            _send_container(sock, 3, 0x2019, txid)
+            print(f"[{now()}] cmd:   → InitiateCapture REFUSED 0x2019 (scenario 1)")
+        elif sc == 2:
+            STATE["held_capture"] = txid
+            STATE["capture_response_sent"] = False
+            print(f"[{now()}] cmd:   → InitiateCapture response WITHHELD until 0x9022 (scenario 2)")
+        else:
+            STATE["capture_response_sent"] = True
+            _send_container(sock, 3, 0x2001, txid)
+            print(f"[{now()}] cmd:   → InitiateCapture OK")
     elif code == 0x9054:  # GetExtensionObjectInfo — gallery re-entry probe
         _record_op(f"GetExtObjInfo(0x{params[0]:08X})")
         if params and params[0] == 0x10000001:
@@ -260,10 +291,28 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         _send_container(sock, 3, 0x2001, txid)
         print(f"[{now()}] cmd:   → mock state {len(payload)} B ({len(STATE['gate_violations'])} violations) + OK")
     elif code == 0x9022:  # GetCapturePreview
-        payload = b"\xff\xd8" + b"\x00" * 100 + b"\xff\xd9"
-        _send_container(sock, 2, code, txid, data=payload)
-        _send_container(sock, 3, 0x2001, txid)
-        print(f"[{now()}] cmd:   → fake preview {len(payload)} B + OK")
+        _record_op("GetCapturePreview")
+        sc = STATE["scenario"]
+        if STATE["capture_failed"]:
+            STATE["gate_violations"].append(
+                "capture: 0x9022 sent after 0x100E was refused (client did not honour the response code)")
+        if sc != 2 and not STATE["capture_response_sent"]:
+            STATE["gate_violations"].append("capture: 0x9022 arrived before the 0x100E response was sent")
+        held = STATE["held_capture"]
+        if held is not None:
+            _send_container(sock, 3, 0x2001, held)
+            STATE["held_capture"] = None
+            STATE["capture_response_sent"] = True
+            _record_op("HELD_CAPTURE_RELEASED")
+            print(f"[{now()}] cmd:   → released withheld InitiateCapture OK tx={held}")
+        if sc == 3:
+            _send_container(sock, 3, 0x2019, txid)
+            print(f"[{now()}] cmd:   → preview REFUSED 0x2019 (scenario 3)")
+        else:
+            payload = b"\xff\xd8" + b"\x00" * 100 + b"\xff\xd9"
+            _send_container(sock, 2, code, txid, data=payload)
+            _send_container(sock, 3, 0x2001, txid)
+            print(f"[{now()}] cmd:   → fake preview {len(payload)} B + OK")
     else:
         _send_container(sock, 3, 0x2001, txid)
         print(f"[{now()}] cmd:   → OK (default)")

@@ -1119,17 +1119,48 @@ public final class FujiXAppSession {
         drainEvents("rearm")
     }
 
-    /// Fires the shutter. Two-transaction sequence because InitiateCapture
-    /// (0x100E) intentionally holds its response until the client drains the
-    /// preview buffer with GetCapturePreview (0x9022) — one held response +
-    /// one normal one. `transact` isn't shaped for that, so we send both
-    /// commands ourselves, then read containers by txid.
+    /// Fires the shutter: 0x100E InitiateCapture, then 0x9022
+    /// GetCapturePreview. The 0x100E response is read FIRST and its code is
+    /// the capture verdict — a refusal throws and 0x9022 is never sent. Only
+    /// when no response arrives within `responseWindow` does the X-T1-era
+    /// held-response fallback run (0x9022 first, both answers collected by
+    /// txid). `transact` isn't shaped for two outstanding transactions, so
+    /// the containers are read here directly.
     ///
     /// The JPEG lands on the SD card as of the ObjectAdded event; the
     /// preview payload we drain is a small in-memory image the camera hands
     /// back for the app to show a shot review. Reference:
     /// malc0mn/ptp-ip ip/packets_fuji.go FujiInitiateCapture().
-    public func shutter(readTimeout: TimeInterval = 15, bareCapture: Bool = true) throws -> (jpegBytes: Int, previewBytes: Int) {
+    /// A USB-style PTP container as read off the 55740 command socket.
+    private struct Container { let type: UInt16; let code: UInt16; let tx: UInt32; let payload: Data }
+
+    /// Reads one container. With `tolerateIdle`, a receive timeout at the
+    /// 4-byte length prefix means nothing arrived yet — the stream is still
+    /// clean — and returns nil. Any other failure (timeout mid-container,
+    /// nonsense length, socket error) marks the stream desynced and throws.
+    private func readContainer(tolerateIdle: Bool) throws -> Container? {
+        let lenBytes: Data
+        do { lenBytes = try recvExactly(4) }
+        catch FujiPTPError.timeout(_) where tolerateIdle { return nil }
+        catch { streamDesynced = true; throw error }
+        let length = Int(Self.u32(lenBytes, 0))
+        guard length >= 12, length < 512 * 1024 * 1024 else {
+            streamDesynced = true
+            throw FujiPTPError.timeout("shutter: bad container length \(length)")
+        }
+        let rest: Data
+        do { rest = try recvExactly(length - 4) }
+        catch { streamDesynced = true; throw error }
+        let payload = rest.count > 8 ? rest.subdata(in: rest.startIndex + 8..<rest.endIndex) : Data()
+        return Container(type: Self.u16(rest, 0), code: Self.u16(rest, 2), tx: Self.u32(rest, 4), payload: payload)
+    }
+
+    /// - Parameter responseWindow: how long to wait for the 0x100E response
+    ///   before assuming the body withholds it until 0x9022 (held-response
+    ///   fallback). 1.5 s is well above the ~155 ms round trip seen in every
+    ///   logged real capture.
+    public func shutter(readTimeout: TimeInterval = 15, bareCapture: Bool = true,
+                        responseWindow: TimeInterval = 1.5) throws -> (jpegBytes: Int, previewBytes: Int) {
         ioLock.lock()
         defer { ioLock.unlock() }
         if streamDesynced {
@@ -1230,8 +1261,63 @@ public final class FujiXAppSession {
         do { try sendAll(cmd1) } catch { streamDesynced = true; throw error }
         log("shutter: sent 0x100E InitiateCapture (txid=\(captureTx), StorageID=0, ObjectFormatCode=0)")
 
-        if bareCapture {
-            // The mandatory event handshake. Log-and-proceed on the GFX100RF
+        var captureResp: UInt16?
+        var previewResp: UInt16?
+        var previewTx: UInt32 = 0
+        var previewData = Data()
+        func absorb(_ c: Container) {
+            switch c.type {
+            case 2:  // data phase
+                if c.tx == previewTx { previewData.append(c.payload) }
+                log("shutter: data tx=\(c.tx) code=0x\(String(format: "%04X", c.code)) (\(c.payload.count) B)")
+            case 3:  // response
+                log(String(format: "shutter: resp 0x%04X tx=%u", c.code, c.tx))
+                if c.tx == captureTx { captureResp = c.code }
+                if c.tx == previewTx { previewResp = c.code }
+            case 4:  // event on cmd socket
+                log(String(format: "shutter: event 0x%04X tx=%u", c.code, c.tx))
+            default:
+                log("shutter: unexpected container type \(c.type)")
+            }
+        }
+
+        // READ THE 0x100E RESPONSE FIRST. Every implementation that looked
+        // awaits it (hkr fuji_message, ptp-ip's misnamed IgnoreResponse,
+        // libgphoto2 ptp_transaction, mini_fuji, nongxl) — the response code
+        // is the capture verdict, and a refused capture must not be followed
+        // by 0x9022. The one open question is whether THIS body withholds the
+        // response until 0x9022 arrives (the X-T1 reading in malc0mn/ptp-ip);
+        // the session logs cannot distinguish that because the old reader
+        // only started after 0x9022 went out. So: wait `responseWindow` for
+        // the response, and only if nothing arrives fall back to sending
+        // 0x9022 first and collecting both answers by txid. The log says
+        // which path ran, so the next real-camera session settles it.
+        let responseDeadline = Date().addingTimeInterval(responseWindow)
+        while captureResp == nil {
+            let remaining = responseDeadline.timeIntervalSinceNow
+            if remaining <= 0 { break }
+            setReadTimeout(max(0.05, remaining))
+            guard let c = try readContainer(tolerateIdle: true) else { break }
+            absorb(c)
+        }
+        setReadTimeout(readTimeout)
+        var heldResponseFallback = false
+        if let rc = captureResp {
+            log(String(format: "shutter: 0x100E → 0x%04X after %dms (response read before any further command)",
+                       rc, Int(Date().timeIntervalSince(fireStart) * 1000)))
+            guard rc == 0x2001 else {
+                // The response was read in full, so the stream is in sync —
+                // no desync flag. Just refuse to continue the sequence.
+                log(String(format: "shutter: capture REFUSED 0x%04X — not sending 0x9022", rc))
+                throw FujiPTPError.ptpFailed(rc)
+            }
+        } else {
+            heldResponseFallback = true
+            log("shutter: 0x100E response not seen in \(responseWindow)s — held-response fallback (0x9022 goes out first, both answers collected by txid)")
+        }
+
+        if bareCapture && !heldResponseFallback {
+            // The X-T1-era event handshake. Log-and-proceed on the GFX100RF
             // since it is unverified there — the next real-camera log tells
             // us whether XApp emits these at all.
             if let e = awaitEvent(0xC004, since: fireStart, timeout: 4) {
@@ -1244,13 +1330,13 @@ public final class FujiXAppSession {
             } else {
                 log("shutter: 0xC001 PreviewAvailable NOT seen in 4s")
             }
-        } else {
+        } else if !bareCapture && !heldResponseFallback {
             usleep(150_000)
         }
 
         // 0x9022 GetCapturePreview, no params. Camera answers with a data
         // phase carrying the preview JPEG plus a normal response.
-        let previewTx = txid; txid &+= 1
+        previewTx = txid; txid &+= 1
         var cmd2 = Data()
         Self.append32(&cmd2, UInt32(12))
         Self.append16(&cmd2, 1)
@@ -1259,43 +1345,22 @@ public final class FujiXAppSession {
         do { try sendAll(cmd2) } catch { streamDesynced = true; throw error }
         log("shutter: sent 0x9022 GetCapturePreview (txid=\(previewTx))")
 
-        // Read containers until both transactions have responded.
-        var captureResp: UInt16?
-        var previewResp: UInt16?
-        var previewData = Data()
+        // Collect the remaining answers by txid: the preview, plus the
+        // capture response if it was withheld. A timeout here is a real
+        // fault (the camera owes us an answer) and desyncs the stream.
         while captureResp == nil || previewResp == nil {
-            let lenBytes: Data
-            do { lenBytes = try recvExactly(4) }
-            catch { streamDesynced = true; throw error }
-            let length = Int(Self.u32(lenBytes, 0))
-            guard length >= 12, length < 512 * 1024 * 1024 else {
-                streamDesynced = true
-                throw FujiPTPError.timeout("shutter: bad container length \(length)")
-            }
-            let rest: Data
-            do { rest = try recvExactly(length - 4) }
-            catch { streamDesynced = true; throw error }
-            let type = Self.u16(rest, 0)
-            let code = Self.u16(rest, 2)
-            let tx = Self.u32(rest, 4)
-            switch type {
-            case 2:  // data phase
-                let payload = rest.count > 8
-                    ? rest.subdata(in: rest.startIndex + 8..<rest.endIndex)
-                    : Data()
-                if tx == previewTx { previewData.append(payload) }
-                log("shutter: data tx=\(tx) code=0x\(String(format: "%04X", code)) (\(payload.count) B)")
-            case 3:  // response
-                log(String(format: "shutter: resp 0x%04X tx=%u", code, tx))
-                if tx == captureTx { captureResp = code }
-                if tx == previewTx { previewResp = code }
-            case 4:  // event on cmd socket
-                log(String(format: "shutter: event 0x%04X tx=%u", code, tx))
-            default:
-                log("shutter: unexpected container type \(type)")
-            }
+            // tolerateIdle: false — an idle timeout here throws (and desyncs).
+            if let c = try readContainer(tolerateIdle: false) { absorb(c) }
         }
-        log("shutter: complete — capture=0x\(String(format: "%04X", captureResp!)), preview=0x\(String(format: "%04X", previewResp!)), \(previewData.count) B preview")
+        if heldResponseFallback, let rc = captureResp, rc != 0x2001 {
+            log(String(format: "shutter: capture REFUSED 0x%04X (response arrived only after 0x9022)", rc))
+            throw FujiPTPError.ptpFailed(rc)
+        }
+        if let pr = previewResp, pr != 0x2001 {
+            log(String(format: "shutter: 0x9022 → 0x%04X — capture verdict unchanged, no preview", pr))
+            previewData.removeAll()
+        }
+        log("shutter: complete — capture=0x\(String(format: "%04X", captureResp!)), preview=0x\(String(format: "%04X", previewResp!)), \(previewData.count) B preview\(heldResponseFallback ? " [held-response fallback]" : "")")
 
         if bareCapture {
             // After the preview buffer is drained, the proven recipe expects
@@ -1321,7 +1386,7 @@ public final class FujiXAppSession {
         // The tell was a 0 B preview on one shot and 6596 B on the NEXT
         // one — we were collecting the previous frame's preview each time,
         // always one behind, always leaving one undrained.
-        if previewData.isEmpty {
+        if previewData.isEmpty && previewResp == 0x2001 {
             for attempt in 1...6 {
                 Thread.sleep(forTimeInterval: 0.25)
                 guard let r = try? transact(0x9022, params: [], readTimeout: 5) else {

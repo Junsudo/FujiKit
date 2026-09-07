@@ -5,7 +5,8 @@ import FujiPTP
 let session = FujiXAppSession()
 var failures = 0
 func fail(_ message: String) { print(message); failures += 1 }
-session.onLog = { print("[log] \($0)") }
+var logLines: [String] = []
+session.onLog = { logLines.append($0); print("[log] \($0)") }
 
 let host = ProcessInfo.processInfo.environment["FUJI_MOCK_HOST"] ?? "127.0.0.1"
 let iface = ProcessInfo.processInfo.environment["FUJI_MOCK_IFACE"] ?? "lo0"
@@ -115,6 +116,100 @@ do {
 } catch {
     fail("FAIL: shutter — \(error)")
 }
+
+// ====== Shutter response-order scenarios (SHUTTER-02) ======
+// Test-only control opcodes: 0x9FFE SetMockScenario(param0), 0x9FFF GetMockState.
+func mockState() -> [String: Any]? {
+    guard let r = try? session.transact(0x9FFF, params: [], readTimeout: 3), r.ok, let d = r.data else { return nil }
+    return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+}
+func opsSinceScenario(_ n: Int) -> [String] {
+    let ops = (mockState()?["op_history"] as? [String]) ?? []
+    guard let i = ops.lastIndex(of: "SCENARIO=\(n)") else { return [] }
+    return Array(ops[(i + 1)...])
+}
+func setScenario(_ n: Int) -> Bool {
+    (try? session.transact(0x9FFE, params: [UInt32(n)], readTimeout: 3))?.ok ?? false
+}
+
+// Scenario 1: 0x100E refused with 0x2019. The verdict authority is the
+// 0x100E response code — shutter must throw and must NOT send 0x9022.
+if setScenario(1) {
+    let before = logLines.count
+    do {
+        let r = try session.shutter(readTimeout: 5)
+        fail("FAIL: shutter scenario capture-rc — returned success (preview \(r.previewBytes) B) instead of throwing")
+    } catch FujiPTPError.ptpFailed(let code) where code == 0x2019 {
+        print("PASS: shutter scenario capture-rc — threw ptpFailed(0x2019)")
+    } catch {
+        fail("FAIL: shutter scenario capture-rc — wrong error \(error)")
+    }
+    _ = before
+    let ops = opsSinceScenario(1)
+    if ops.contains("GetCapturePreview") {
+        fail("FAIL: shutter scenario capture-rc — 0x9022 was sent after the refused 0x100E (ops: \(ops))")
+    } else {
+        print("PASS: shutter scenario capture-rc — no 0x9022 after refusal")
+    }
+    // The stream must still be in sync after the error path.
+    do {
+        _ = try session.getProp(0xD001, readTimeout: 2)
+        print("PASS: shutter scenario capture-rc — stream still in sync (getProp ok)")
+    } catch {
+        fail("FAIL: shutter scenario capture-rc — stream desynced after error: \(error)")
+    }
+} else {
+    fail("FAIL: shutter scenario capture-rc — could not set scenario 1")
+}
+
+// Scenario 2: the camera withholds the 0x100E response until 0x9022
+// arrives (X-T1 held-response hypothesis). shutter must fall back after
+// its response window, send 0x9022, collect both, and say so in the log.
+if setScenario(2) {
+    let before = logLines.count
+    do {
+        let r = try session.shutter(readTimeout: 5)
+        if r.previewBytes > 0 {
+            print("PASS: shutter scenario hold — fallback succeeded, preview \(r.previewBytes) B")
+        } else {
+            fail("FAIL: shutter scenario hold — succeeded but no preview bytes")
+        }
+    } catch {
+        fail("FAIL: shutter scenario hold — \(error)")
+    }
+    let newLogs = logLines[before...]
+    if newLogs.contains(where: { $0.contains("held-response fallback") }) {
+        print("PASS: shutter scenario hold — fallback path identified in log")
+    } else {
+        fail("FAIL: shutter scenario hold — no 'held-response fallback' log line")
+    }
+    let ops = opsSinceScenario(2)
+    if ops.contains("HELD_CAPTURE_RELEASED") {
+        print("PASS: shutter scenario hold — mock released the withheld response on 0x9022")
+    } else {
+        fail("FAIL: shutter scenario hold — withheld response never released (ops: \(ops))")
+    }
+} else {
+    fail("FAIL: shutter scenario hold — could not set scenario 2")
+}
+
+// Scenario 3: 0x9022 refused. Preview is optional information — the
+// capture verdict stays on 0x100E and previewBytes is 0.
+if setScenario(3) {
+    do {
+        let r = try session.shutter(readTimeout: 5)
+        if r.previewBytes == 0 {
+            print("PASS: shutter scenario preview-rc — success with 0 preview bytes")
+        } else {
+            fail("FAIL: shutter scenario preview-rc — unexpected preview \(r.previewBytes) B")
+        }
+    } catch {
+        fail("FAIL: shutter scenario preview-rc — shutter threw \(error) although 0x100E was OK")
+    }
+} else {
+    fail("FAIL: shutter scenario preview-rc — could not set scenario 3")
+}
+_ = setScenario(0)
 
 // ====== Extended wire tests ======
 
