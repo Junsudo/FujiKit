@@ -280,6 +280,7 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         print(f"[{now()}] cmd:   set — waiting for data container")
         _wait_and_ack_data_then_response_tracked(sock, code, txid, prop)
     elif code == 0x902B:  # Fuji GetDeviceInfo
+        _record_op("GetDeviceInfo_Fuji")
         payload = b"\x00" * 128  # mock
         _send_container(sock, 2, code, txid, data=payload)
         _send_container(sock, 3, 0x2001, txid)

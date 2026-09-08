@@ -461,11 +461,19 @@ final class Session: ObservableObject {
                         // Doing DF01 first (my old order) left DF00 stale and
                         // the camera treated the session as half-open —
                         // exactly why 0x9054 SessionNotOpen was reproducing.
-                        try self.ptp.setProp16(0xDF00, 6, readTimeout: 5)
-                        self.ptp.drainEvents("post-DF00")
-                        self.ptp.drainEvents("post-DF00")
-                        try self.ptp.setProp16(0xDF01, cs, readTimeout: 5)
-                        self.ptp.drainEvents("post-DF01")
+                        if newMode == .liveview {
+                            // The liveview entry order is owned by the
+                            // library (the 2026-08-24 recipe), so the mock
+                            // test can pin it: DF00=6 → DF01=22 → DF2A →
+                            // fresh 0x101C → 0x902B → sockets.
+                            liveBlob = try self.ptp.enterRemoteMode(interface: "en0")
+                        } else {
+                            try self.ptp.setProp16(0xDF00, 6, readTimeout: 5)
+                            self.ptp.drainEvents("post-DF00")
+                            self.ptp.drainEvents("post-DF00")
+                            try self.ptp.setProp16(0xDF01, cs, readTimeout: 5)
+                            self.ptp.drainEvents("post-DF01")
+                        }
                         if newMode == .gallery {
                             // fuji_xapp_config_gallery re-arm ritual. Same
                             // sequence as xappSetup so the extension-object
@@ -484,100 +492,6 @@ final class Session: ObservableObject {
                                 self.ptp.onLog?("gallery: D226/D227 re-armed")
                             } catch {
                                 self.ptp.onLog?("gallery: D226/D227 re-arm failed — \(error.localizedDescription)")
-                            }
-                        }
-                        if newMode == .liveview {
-                            // ORDER IS LOAD-BEARING. The descriptor probes
-                            // run FIRST, before any liveview socket exists:
-                            // once 55742 is open the camera starts pumping
-                            // ~26 KB frames at 30 fps into a socket nobody
-                            // reads yet, the kernel recv buffer (128 KB)
-                            // fills in ~0.35 s, the camera's send blocks,
-                            // and its firmware stops answering the COMMAND
-                            // channel too — observed live as desc probes
-                            // suddenly timing out ~0.34 s after the socket
-                            // opened. (Same trap documented at bootstrap
-                            // step 5, re-stepped-in once by "moving the
-                            // connect earlier".) Sockets open at the very
-                            // END of this branch, milliseconds before the
-                            // batch returns and startLiveview spawns the
-                            // reader.
-                            // Every tile the LiveControls bar shows. Using
-                            // GetDevicePropDesc (0x1014) per property so we
-                            // also get the enum-form allowed list and the
-                            // datatype in the same roundtrip — that lets
-                            // read-only tiles become tappable pickers and
-                            // fixes silent write-drop when the tile hard-coded
-                            // the wrong dataType.
-                            //
-                            // Grouping:
-                            //   image-processing enums
-                            //   tone/color scalars
-                            //   exposure/focus (previously read-only)
-                            // The GetPropDesc sweep is gone. Across the log
-                            // it made 460 calls that produced 755 "empty or
-                            // refused" outcomes, and one session spent 36 s
-                            // in twelve consecutive 3 s timeouts inside it
-                            // before dying. The 0x902B blob already carries
-                            // dataType, getSet, default, current and the
-                            // full legal-value form for every property the
-                            // camera is actually offering — everything the
-                            // sweep was trying to discover, in one
-                            // transaction. It is refetched after 0x101C
-                            // below, because the pre-liveview blob reports
-                            // placeholder currents (ISO 0xFFFFFFFF, drive
-                            // mode enum [0,0]).
-                            // Now the liveview handshake proper — libfuji
-                            // fuji_config_liveview: DF2A echo → 0x101C →
-                            // events → 50 ms → sockets. Sockets last so the
-                            // reader (spawned right after the batch returns)
-                            // starts draining within milliseconds.
-                            // 0xDF2A is an echo and nothing more: across the
-                            // whole log 21/21 writes carried the identical
-                            // four bytes 02000000 and 25/25 reads returned
-                            // the same, at a median cost of 833 ms per
-                            // liveview entry. It is also the exact
-                            // transaction that hangs while the camera is
-                            // busy writing a frame. So read it, and only
-                            // write when the camera is actually reporting
-                            // something else.
-                            let df2a = try self.ptp.getProp(0xDF2A)
-                            let target = Data([0x02, 0x00, 0x00, 0x00])
-                            if df2a == target {
-                                self.ptp.onLog?("liveview: DF2A already \(df2a.map { String(format: "%02x", $0) }.joined()) — echo skipped")
-                            } else {
-                                try self.ptp.setProp(0xDF2A, payload: df2a)
-                                self.ptp.onLog?("liveview: DF2A echoed (\(df2a.count) B)")
-                            }
-                            // Reuse the open capture the bootstrap left live.
-                            // A SECOND 0x101C on a session that already has one
-                            // does not answer: measured as a 10 s timeout, after
-                            // which the camera stopped answering the command
-                            // channel and the next property write returned
-                            // 0x2002 SessionNotOpen.
-                            if self.ptp.hasLiveOpenCapture {
-                                self.ptp.onLog?("liveview: reusing the open capture from bootstrap — not sending a second 0x101C")
-                            } else {
-                                let captureTxid = self.ptp.currentTxid
-                                let reply = try self.ptp.transact(0x101C, params: [0, 0], readTimeout: 10)
-                                self.ptp.onLog?("liveview: InitiateOpenCapture 0x101C → 0x\(String(format: "%04X", reply.code)) (txid=\(captureTxid))")
-                                if reply.ok { self.ptp.lastCaptureTxid = captureTxid }
-                            }
-                            self.ptp.drainEvents("mode-switch")
-                            self.ptp.drainEvents("mode-switch")
-                            // Refetch the capability blob HERE, after
-                            // InitiateOpenCapture. The blob read before
-                            // 0x101C carries placeholder currents — ISO as
-                            // 0xFFFFFFFF, drive mode as enum [0,0] — while
-                            // this one reports the camera's real state.
-                            if let r = try? self.ptp.transact(0x902B, readTimeout: 5), let blob = r.data, !blob.isEmpty {
-                                liveBlob = blob
-                            }
-                            usleep(50_000)
-                            do {
-                                try self.ptp.openLiveviewSockets(interface: "en0")
-                            } catch {
-                                self.ptp.onLog?("liveview: aux socket connect failed — \(error.localizedDescription)")
                             }
                         }
                         if newMode != .liveview {

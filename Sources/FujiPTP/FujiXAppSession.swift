@@ -68,9 +68,9 @@ public final class FujiXAppSession {
     /// Transaction id used for InitiateOpenCapture — carried across the
     /// event/video connect so TerminateOpenCapture can match it later.
     private var openCaptureTxid: UInt32 = 0
-    /// True while an InitiateOpenCapture is still open. A second 0x101C on a
-    /// session that already has one measured as a 10 s timeout that then took
-    /// the whole command channel down, so callers reuse this one.
+    /// True while an InitiateOpenCapture is still open. Diagnostic only:
+    /// the bootstrap closes its own capture with 0x1018 and the liveview
+    /// entry always issues a fresh 0x101C, so nothing reuses an open one.
     public var hasLiveOpenCapture: Bool { openCaptureTxid != 0 }
     /// True once the full remote-mode setup has run and sockets are up.
     public private(set) var remoteModeReady = false
@@ -2310,82 +2310,79 @@ public final class FujiXAppSession {
     ///   6. Drain events again.
     ///   7. `TerminateOpenCapture` opcode 0x1018 with the txid from step 3.
     ///      Sockets stay open; only the "open capture" transaction ends.
+    /// Returns the 0x902B capability blob read after InitiateOpenCapture
+    /// (the pre-entry blob carries placeholder currents), or nil when the
+    /// camera did not answer it.
+    @discardableResult
     public func enterRemoteMode(interface: String = "en0",
-                                host: String = "192.168.0.1") throws {
+                                host: String = "192.168.0.1") throws -> Data? {
         try batch { try enterRemoteModeLocked(interface: interface, host: host) }
     }
 
     private func enterRemoteModeLocked(interface: String,
-                                        host: String) throws {
-        // XApp firmware liveview bring-up (libfuji `fuji_config_liveview`).
-        // The pre-xapp REMOTE_MODE value (DF01=5) is a no-op on this body
-        // for socket bring-up — the xapp firmware wants DF01=22.
+                                        host: String) throws -> Data? {
+        // The 2026-08-24 liveview entry, verbatim from session.log:72835-72957
+        // — the order that entered liveview repeatedly on this GFX100RF with
+        // pictures on the card. libfuji fuji_config_image_gallery /
+        // fuji_config_liveview agree on the shape: CameraState first, events,
+        // ClientState, DF2A, then InitiateOpenCapture and the aux sockets.
+        //
+        // 1. CameraState = 6 (REMOTE_ACCESS), then drain twice — the camera
+        //    confirms the state and pushes a property refresh. Writing DF01
+        //    first left DF00 stale and the session half-open.
+        try setProp16(0xDF00, 6, readTimeout: 5)
+        log("liveview: DF00 CameraState = 6 ok")
+        drainEvents("post-DF00")
+        drainEvents("post-DF00")
 
-        // 1. CameraState = FUJI_REMOTE_ACCESS (6). Tells the camera we are
-        //    the client that should own remote access.
-        do { try setProp16(0xDF00, 6); log("remote: CameraState = 6 ok") }
-        catch { log("remote: CameraState = 6 refused (\(error.localizedDescription))") }
+        // 2. ClientState = 22 (FUJI_MODE_REMOTE_LIVE_VIEW_XAPP). Long timeout:
+        //    the body may show an accept dialog on first connect.
+        try setProp16(0xDF01, 22, readTimeout: 60)
+        log("liveview: DF01 ClientState = 22 ok")
+        drainEvents("post-DF01")
 
-        // 2. ClientState = 22 (FUJI_MODE_REMOTE_LIVE_VIEW_XAPP). This is the
-        //    xapp-specific value. Long timeout because the camera may show
-        //    an accept dialog on first connect.
-        do { try setProp16(0xDF01, 22, readTimeout: 60); log("remote: ClientState = 22 ok") }
-        catch { log("remote: ClientState = 22 refused (\(error.localizedDescription))") }
+        // 3. DF2A (RemoteExVersion): read, and echo only when the camera
+        //    reports something other than the 02000000 it has answered in
+        //    every logged session — the echo is the transaction that hangs
+        //    while the camera is busy writing a frame.
+        let df2a = try getProp(0xDF2A)
+        if df2a == Data([0x02, 0x00, 0x00, 0x00]) {
+            log("liveview: DF2A already \(df2a.map { String(format: "%02x", $0) }.joined()) — echo skipped")
+        } else {
+            try setProp(0xDF2A, payload: df2a)
+            log("liveview: DF2A echoed (\(df2a.count) B)")
+        }
 
-        // 3. DF2A read-then-echo — libfuji-observed handshake byte the
-        //    camera keys on before it accepts InitiateOpenCapture.
-        do {
-            let v = try getProp(0xDF2A)
-            try setProp(0xDF2A, payload: v)
-            log("remote: DF2A echo ok (\(v.count) B)")
-        } catch { log("remote: DF2A echo refused (\(error.localizedDescription))") }
-
-        // 4. InitiateOpenCapture. Record the txid so TerminateOpenCapture
-        //    can match it.
+        // 4. A FRESH InitiateOpenCapture. The bootstrap closed its own with
+        //    0x1018, so there is never a second live capture here. Record the
+        //    txid: leaving liveview terminates exactly this one.
         let captureTxid = txid
-        do {
-            let reply = try transact(0x101C, params: [0, 0], readTimeout: 15)
-            openCaptureTxid = captureTxid
-            log("remote: InitiateOpenCapture 0x101C → 0x\(String(format: "%04X", reply.code)) (txid=\(captureTxid))")
-        } catch {
-            log("remote: InitiateOpenCapture 0x101C refused (\(error.localizedDescription)) — 55742 will stay closed")
-            throw error
+        let reply = try transact(0x101C, params: [0, 0], readTimeout: 10)
+        try check(reply, "InitiateOpenCapture")
+        lastCaptureTxid = captureTxid
+        openCaptureTxid = captureTxid
+        log("liveview: InitiateOpenCapture 0x101C → 0x\(String(format: "%04X", reply.code)) (txid=\(captureTxid))")
+        drainEvents("mode-switch")
+        drainEvents("mode-switch")
+
+        // 5. Refetch the capability blob AFTER 0x101C: the pre-entry blob
+        //    carries placeholder currents (ISO 0xFFFFFFFF, drive mode [0,0]).
+        var blob: Data?
+        if let r = try? transact(0x902B, readTimeout: 5), let d = r.data, !d.isEmpty {
+            blob = d
+            lastDeviceInfoBlob = d
         }
 
-        // 5. Drain events, then let the camera spin up 55741/55742 for 50 ms
-        //    (libfuji observed minimum before the ports actually accept).
-        drainEvents("step")
+        // 6. 50 ms (libfuji's observed minimum before 55741/55742 accept),
+        //    then the aux sockets — event first, video second, drainer and
+        //    2 MB rcvbuf inside openLiveviewSockets. Sockets go LAST so the
+        //    reader the caller spawns starts draining within milliseconds.
+        //    No TerminateOpenCapture here: that belongs to leaving liveview.
         usleep(50_000)
-
-        // 6. Event socket FIRST, then video — vcam server accepts them in
-        //    that order and a video-first client hangs in its listen queue.
-        do {
-            eventFd = try openAuxSocket(host: host, port: 55741,
-                                        interface: interface, timeout: 3)
-            log("remote: event socket 55741 open")
-        } catch {
-            log("remote: event socket 55741 failed — \(error.localizedDescription)")
-        }
-        do {
-            videoFd = try openAuxSocket(host: host, port: 55742,
-                                        interface: interface, timeout: 3)
-            log("remote: video socket 55742 open")
-        } catch {
-            log("remote: video socket 55742 failed — \(error.localizedDescription)")
-        }
-
-        drainEvents("step")
-
-        // 7. TerminateOpenCapture with the saved txid. Ends the transaction;
-        //    sockets stay up.
-        do {
-            let reply = try transact(0x1018, params: [openCaptureTxid], readTimeout: 5)
-            log("remote: TerminateOpenCapture 0x1018 → 0x\(String(format: "%04X", reply.code))")
-        } catch {
-            log("remote: TerminateOpenCapture 0x1018 refused (\(error.localizedDescription))")
-        }
+        try openLiveviewSockets(interface: interface, host: host)
 
         remoteModeReady = true
+        return blob
     }
 
     // MARK: - Proof of transfer

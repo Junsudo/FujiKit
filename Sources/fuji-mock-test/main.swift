@@ -344,6 +344,69 @@ if setScenario(0) {
 }
 _ = setScenario(0)
 
+// ====== Liveview entry (LV-02) ======
+// enterRemoteMode owns the 2026-08-24 order: DF00=6 → drain ×2 → DF01=22 →
+// drain → DF2A (echo only if different) → fresh 0x101C → drain ×2 → 0x902B
+// → sockets. No 0x1018 during entry; leaving terminates with the entry txid
+// and re-entry issues a fresh 0x101C.
+if setScenario(0) {
+    do {
+        let blob = try session.enterRemoteMode(interface: iface, host: host)
+        print("PASS: liveview entry — enterRemoteMode returned blob \(blob?.count ?? 0) B")
+    } catch {
+        fail("FAIL: liveview entry — \(error)")
+    }
+    let ops = opsSinceScenario(0)
+    let want = ["SET_DF00=6", "GET_0xD212", "SET_DF01=22", "GET_0xDF2A", "InitiateOpenCapture", "GetDeviceInfo_Fuji"]
+    if inOrder(ops, want) {
+        print("PASS: liveview entry — order \(want.joined(separator: " → "))")
+    } else {
+        fail("FAIL: liveview entry — order; got \(ops)")
+    }
+    if ops.contains("TerminateOpenCapture") {
+        fail("FAIL: liveview entry — 0x1018 sent during entry")
+    } else {
+        print("PASS: liveview entry — no 0x1018 during entry")
+    }
+    // Leave liveview the way App.switchMode does: terminate with the entry
+    // txid, sockets stay open. Then re-enter: a fresh 0x101C must follow.
+    let entryTx = session.lastCaptureTxid
+    if entryTx != 0, let r = try? session.transact(0x1018, params: [entryTx], readTimeout: 3), r.ok {
+        session.lastCaptureTxid = 0
+        print("PASS: liveview leave — 0x1018(txid=\(entryTx)) ok")
+    } else {
+        fail("FAIL: liveview leave — no entry txid recorded or 0x1018 refused (txid=\(entryTx))")
+    }
+    _ = setScenario(0)
+    do {
+        _ = try session.enterRemoteMode(interface: iface, host: host)
+        let ops2 = opsSinceScenario(0)
+        if inOrder(ops2, ["SET_DF01=22", "InitiateOpenCapture"]) {
+            print("PASS: liveview re-entry — fresh 0x101C after DF01=22")
+        } else {
+            fail("FAIL: liveview re-entry — no fresh 0x101C; got \(ops2)")
+        }
+    } catch {
+        fail("FAIL: liveview re-entry — \(error)")
+    }
+    if let v = mockState()?["gate_violations"] as? [String], v.contains(where: { $0.hasPrefix("open-capture") }) {
+        fail("FAIL: liveview entry/re-entry — open-capture gate violation: \(v)")
+    } else {
+        print("PASS: liveview entry/re-entry — no open-capture gate violation")
+    }
+    // Leave liveview again so the later gallery checks run with no capture
+    // open — exactly what App.switchMode does on the way out.
+    let reentryTx = session.lastCaptureTxid
+    if reentryTx != 0, let r = try? session.transact(0x1018, params: [reentryTx], readTimeout: 3), r.ok {
+        session.lastCaptureTxid = 0
+        print("PASS: liveview leave (2) — 0x1018(txid=\(reentryTx)) ok")
+    } else {
+        fail("FAIL: liveview leave (2) — could not terminate txid=\(reentryTx)")
+    }
+} else {
+    fail("FAIL: liveview entry — could not set scenario 0")
+}
+
 // ====== Extended wire tests ======
 
 // Bulb multi-step sequence. Verifies the 5-step libgphoto2 protocol:
