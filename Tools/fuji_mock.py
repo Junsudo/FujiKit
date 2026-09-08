@@ -259,6 +259,8 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         if prop == 0xD212:
             events = STATE["d212_queue"].pop(0) if STATE["d212_queue"] else []
             payload = struct.pack("<H", len(events)) + b"".join(struct.pack("<HI", c, v) for c, v in events)
+        elif prop == 0xD620 and STATE.get("d620") is not None:
+            payload = struct.pack("<I", STATE["d620"])
         elif prop == 0xD208:
             payload = struct.pack("<H", STATE["d208"] & 0xFFFF)
         elif prop == 0xD209 and STATE["d209_queue"]:
@@ -292,6 +294,10 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         STATE["capture_failed"] = False
         STATE["capture_response_sent"] = True
         STATE["d209_queue"] = {5: [1, 1, 0], 6: [3]}.get(sc, [])
+        # 7 empty-card: next D212 poll reports D222=0 and D620 reads 0
+        # 8 card-56:    next D212 poll reports D222=56 and D620 reads 56
+        STATE["d212_queue"] = {7: [[(0xD222, 0)]], 8: [[(0xD222, 56)]]}.get(sc, [])
+        STATE["d620"] = {7: 0, 8: 56}.get(sc)
         _record_op(f"SCENARIO={sc}")
         _send_container(sock, 3, 0x2001, txid)
         print(f"[{now()}] cmd:   → scenario {sc} set + OK")

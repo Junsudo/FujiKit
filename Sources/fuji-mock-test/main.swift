@@ -407,6 +407,48 @@ if setScenario(0) {
     fail("FAIL: liveview entry — could not set scenario 0")
 }
 
+// ====== Empty card (LV-03) ======
+// The camera announces its object count as a D222 event. When it says 0,
+// refreshGallery must not send the probe burst at all (2026-09-03: on an
+// empty card 0x9054 → 0x2009 and the session then died).
+if setScenario(7) {
+    session.drainEvents("test-empty")
+    do {
+        let snap = try session.refreshGallery()
+        let ops = opsSinceScenario(7)
+        if ops.contains(where: { $0.hasPrefix("GetExtObjInfo") || $0 == "GetCapturePreview" }) {
+            fail("FAIL: empty card — probes were sent; got \(ops)")
+        } else {
+            print("PASS: empty card — no gallery probes sent")
+        }
+        if snap.objectCount == 0 && snap.handles.isEmpty {
+            print("PASS: empty card — objectCount 0, no handles")
+        } else {
+            fail("FAIL: empty card — objectCount \(snap.objectCount.map(String.init) ?? "nil"), \(snap.handles.count) handles")
+        }
+    } catch {
+        fail("FAIL: empty card — refreshGallery threw \(error)")
+    }
+} else {
+    fail("FAIL: empty card — could not set scenario 7")
+}
+// With pictures on the card the probe order is unchanged.
+if setScenario(8) {
+    session.drainEvents("test-card-56")
+    do {
+        let snap = try session.refreshGallery()
+        let ops = opsSinceScenario(8)
+        if ops.contains(where: { $0.hasPrefix("GetExtObjInfo") }) && snap.objectCount == 56 {
+            print("PASS: card-56 — probes sent, objectCount 56")
+        } else {
+            fail("FAIL: card-56 — probes missing or count wrong (\(snap.objectCount.map(String.init) ?? "nil")); got \(ops)")
+        }
+    } catch {
+        fail("FAIL: card-56 — refreshGallery threw \(error)")
+    }
+}
+_ = setScenario(0)
+
 // ====== Extended wire tests ======
 
 // Bulb multi-step sequence. Verifies the 5-step libgphoto2 protocol:

@@ -72,6 +72,12 @@ public final class FujiXAppSession {
     /// the bootstrap closes its own capture with 0x1018 and the liveview
     /// entry always issues a fresh 0x101C, so nothing reuses an open one.
     public var hasLiveOpenCapture: Bool { openCaptureTxid != 0 }
+    /// Object count as last announced by a 0xD222 event on the D212 poll
+    /// (the bootstrap drain after DF00=6 always carries one). nil until the
+    /// camera has said. 0 means an empty card: refreshGallery then sends no
+    /// probe burst at all (2026-09-03: 0x9054 → 0x2009 on an empty card, and
+    /// the session died after it).
+    public private(set) var lastKnownObjectCount: UInt32?
     /// True once the full remote-mode setup has run and sockets are up.
     public private(set) var remoteModeReady = false
     /// True once any transact has timed out mid-read. Every subsequent
@@ -1780,6 +1786,9 @@ public final class FujiXAppSession {
         do {
             let events = try pollEvents()
             if events.isEmpty { return }
+            if let count = events.last(where: { $0.code == 0xD222 })?.value {
+                lastKnownObjectCount = count
+            }
             // Highlight gallery-relevant codes so we can see when (or if) the
             // camera actually reports an object count / handle list update.
             let hits = events.filter { (c, _) in
@@ -2077,6 +2086,14 @@ public final class FujiXAppSession {
 
     public func refreshGallery() throws -> GallerySnapshot {
         return try batch {
+            // Empty card: the camera has announced D222=0, so there is no
+            // newest object for 0x9054/0x9055 to resolve. Send nothing —
+            // on 2026-09-03 the probe answered 0x2009 and the session then
+            // died. An unknown count (nil) still probes as before.
+            if lastKnownObjectCount == 0 {
+                log("gallery: card is empty (D222=0) — skipping the probe burst")
+                return GallerySnapshot(objectCount: 0, handles: [], sentinelThumb: nil)
+            }
             // No preamble — xappSetup already set DF00=6 and DF01=20 during
             // bootstrap, and a duplicate write here empirically causes the
             // camera to return 0x2002 SessionNotOpen for the next probe.
