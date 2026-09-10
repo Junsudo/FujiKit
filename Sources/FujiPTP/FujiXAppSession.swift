@@ -2113,7 +2113,15 @@ public final class FujiXAppSession {
             // session; continuing to the NEXT one does not.)
             var sentinelThumb: Data?
 
-            if let r = try? transact(0x9054, params: [sentinel], readTimeout: 5) {
+            // RESEARCH TOGGLE (branch research/9054-probe only, never merged):
+            // FUJI_9054_MODE=skip   → do not send 0x9054 at all
+            // FUJI_9054_MODE=wait30 → give 0x9054 30 s so data AND response complete
+            // unset                → current behaviour (5 s)
+            let probeMode = ProcessInfo.processInfo.environment["FUJI_9054_MODE"] ?? ""
+            log("gallery: [research] FUJI_9054_MODE=\(probeMode.isEmpty ? "(default)" : probeMode)")
+            if probeMode == "skip" {
+                log("gallery: [research] 0x9054 SKIPPED")
+            } else if let r = try? transact(0x9054, params: [sentinel], readTimeout: probeMode == "wait30" ? 30 : 5) {
                 log("gallery: 0x9054 GetExtensionObjectInfo → 0x\(String(format: "%04X", r.code)) (\(r.data?.count ?? 0) B)")
                 if !r.ok { log("gallery: 0x9054 has no newest-object slot — continuing to the real enumeration") }
             } else {
