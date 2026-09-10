@@ -2502,9 +2502,18 @@ final class Session: ObservableObject {
 
             if let blob = ptp.lastDeviceInfoBlob { applyCapabilities(blob) }
 
-            // Auto-refresh gallery on connect — refreshGallery kicks off
-            // thumb fetch itself once handles are populated.
-            if mode == .gallery { refreshGallery() }
+            // RESEARCH TOGGLE (branch research/9054-probe only, never merged):
+            // FUJI_START_MODE=liveview → skip the gallery refresh entirely and
+            // go straight from the bootstrap into liveview. No gallery probe,
+            // no thumbnail, no preview download touches the media path first.
+            if ProcessInfo.processInfo.environment["FUJI_START_MODE"] == "liveview" {
+                append("[research] FUJI_START_MODE=liveview — skipping gallery refresh, entering liveview directly")
+                switchMode(.liveview)
+            } else if mode == .gallery {
+                // Auto-refresh gallery on connect — refreshGallery kicks off
+                // thumb fetch itself once handles are populated.
+                refreshGallery()
+            }
         } catch {
             append("failed: \(error.localizedDescription)")
             phase = .failed(error.localizedDescription)
