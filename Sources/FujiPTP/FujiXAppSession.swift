@@ -2358,17 +2358,21 @@ public final class FujiXAppSession {
         log("liveview: DF01 ClientState = 22 ok")
         drainEvents("post-DF01")
 
-        // 3. DF2A (RemoteExVersion): read, and echo only when the camera
-        //    reports something other than the 02000000 it has answered in
-        //    every logged session — the echo is the transaction that hangs
-        //    while the camera is busy writing a frame.
+        // 3. DF2A (RemoteExVersion): read it and write the SAME value back,
+        //    unconditionally. The write is not bookkeeping — the camera takes
+        //    700-880 ms on it and it is what arms the liveview capture:
+        //    every successful entry on 2026-08-20..24 has SetProp(0xDF2A)
+        //    right before its 0x101C (session.log:72954 tx=106 706 ms →
+        //    tx=107 0x101C 47 ms), and every entry since 2026-09-03, when
+        //    the write was skipped because the value already read
+        //    02000000, timed out on the 0x101C. Restored on 2026-09-10 and
+        //    confirmed on the GFX100RF (SetProp 721 ms → 0x101C 54 ms →
+        //    sockets → 58 fps → shutter FILE WRITTEN). libfuji does GET then
+        //    SET too. The value being equal is irrelevant; the write is the
+        //    handshake.
         let df2a = try getProp(0xDF2A)
-        if df2a == Data([0x02, 0x00, 0x00, 0x00]) {
-            log("liveview: DF2A already \(df2a.map { String(format: "%02x", $0) }.joined()) — echo skipped")
-        } else {
-            try setProp(0xDF2A, payload: df2a)
-            log("liveview: DF2A echoed (\(df2a.count) B)")
-        }
+        try setProp(0xDF2A, payload: df2a)
+        log("liveview: DF2A echoed \(df2a.map { String(format: "%02x", $0) }.joined()) (\(df2a.count) B)")
 
         // 4. A FRESH InitiateOpenCapture. The bootstrap closed its own with
         //    0x1018, so there is never a second live capture here. Record the

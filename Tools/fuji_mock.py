@@ -474,7 +474,7 @@ MOCK_VALUES = {
     0xD207: (4, 1),          # AF priority
     0xDF01: (4, 20),         # ClientState XApp gallery
     0xDF00: (4, 6),          # CameraState REMOTE_ACCESS
-    0xDF2A: (0, 0),
+    0xDF2A: (6, 2),          # RemoteExVersion 02000000 — the real GFX100RF value; the entry must write it back
     0xDF28: (6, 3),
     0xD226: (4, 0),
     0xD227: (4, 0),

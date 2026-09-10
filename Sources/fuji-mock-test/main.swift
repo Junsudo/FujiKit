@@ -346,8 +346,8 @@ _ = setScenario(0)
 
 // ====== Liveview entry (LV-02) ======
 // enterRemoteMode owns the 2026-08-24 order: DF00=6 → drain ×2 → DF01=22 →
-// drain → DF2A (echo only if different) → fresh 0x101C → drain ×2 → 0x902B
-// → sockets. No 0x1018 during entry; leaving terminates with the entry txid
+// drain → DF2A read + unconditional write-back → fresh 0x101C → drain ×2 →
+// 0x902B → sockets. No 0x1018 during entry; leaving terminates with the entry txid
 // and re-entry issues a fresh 0x101C.
 if setScenario(0) {
     do {
@@ -357,7 +357,10 @@ if setScenario(0) {
         fail("FAIL: liveview entry — \(error)")
     }
     let ops = opsSinceScenario(0)
-    let want = ["SET_DF00=6", "GET_0xD212", "SET_DF01=22", "GET_0xDF2A", "InitiateOpenCapture", "GetDeviceInfo_Fuji"]
+    // SET_0xDF2A=2 is the unconditional echo of the value just read
+    // (02000000 → first u16 = 2). Every successful August entry wrote it;
+    // skipping it is exactly what broke liveview from 2026-09-03 on.
+    let want = ["SET_DF00=6", "GET_0xD212", "SET_DF01=22", "GET_0xDF2A", "SET_0xDF2A=2", "InitiateOpenCapture", "GetDeviceInfo_Fuji"]
     if inOrder(ops, want) {
         print("PASS: liveview entry — order \(want.joined(separator: " → "))")
     } else {
@@ -381,7 +384,7 @@ if setScenario(0) {
     do {
         _ = try session.enterRemoteMode(interface: iface, host: host)
         let ops2 = opsSinceScenario(0)
-        if inOrder(ops2, ["SET_DF01=22", "InitiateOpenCapture"]) {
+        if inOrder(ops2, ["SET_DF01=22", "GET_0xDF2A", "SET_0xDF2A=2", "InitiateOpenCapture"]) {
             print("PASS: liveview re-entry — fresh 0x101C after DF01=22")
         } else {
             fail("FAIL: liveview re-entry — no fresh 0x101C; got \(ops2)")
