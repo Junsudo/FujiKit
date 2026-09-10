@@ -2371,7 +2371,14 @@ public final class FujiXAppSession {
         //    every logged session — the echo is the transaction that hangs
         //    while the camera is busy writing a frame.
         let df2a = try getProp(0xDF2A)
-        if df2a == Data([0x02, 0x00, 0x00, 0x00]) {
+        // RESEARCH TOGGLE (branch research/9054-probe only): FUJI_DF2A_ECHO=always
+        // writes DF2A back unconditionally, as every successful August entry did
+        // (session.log:72954 tx=106 SetProp(0xDF2A) 706 ms before the 0x101C).
+        let echoAlways = ProcessInfo.processInfo.environment["FUJI_DF2A_ECHO"] == "always"
+        if echoAlways {
+            try setProp(0xDF2A, payload: df2a)
+            log("liveview: [research] DF2A echoed unconditionally (\(df2a.map { String(format: "%02x", $0) }.joined()))")
+        } else if df2a == Data([0x02, 0x00, 0x00, 0x00]) {
             log("liveview: DF2A already \(df2a.map { String(format: "%02x", $0) }.joined()) — echo skipped")
         } else {
             try setProp(0xDF2A, payload: df2a)
