@@ -285,6 +285,11 @@ def handle_cmd(sock):
                 STATE["close_socket"] = False
                 print(f"[{now()}] cmd: scenario peer-close — closing the command socket mid-transfer")
                 _print_state_summary()
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                sock.close()   # explicit: the thread's args keep the object alive otherwise
                 return
 
 def _recv_exact(sock, n):
@@ -386,7 +391,8 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         # 8 card-56:    next D212 poll reports D222=56 and D620 reads 56
         STATE["d212_queue"] = {7: [[(0xD222, 0)]], 8: [[(0xD222, 56)]]}.get(sc, [])
         STATE["d620"] = {7: 0, 8: 56}.get(sc)
-        STATE["object_size"] = 30 * 1024 * 1024 if sc == 13 else 3 * 1024 * 1024
+        # hang / peer-close need more than 3 chunks so "chunk 3" exists
+        STATE["object_size"] = {13: 30 * 1024 * 1024, 9: 8 * 1024 * 1024, 10: 8 * 1024 * 1024}.get(sc, 3 * 1024 * 1024)
         STATE["hang_at_chunk"] = 3 if sc == 9 else None
         STATE["peer_close_at_chunk"] = 3 if sc == 10 else None
         STATE["chunk_delay"] = 0.3 if sc == 13 else 0.0

@@ -6,6 +6,9 @@ import FujiKit
 import FujiPTP
 import FujiUSBRaw
 
+// A write to a socket the camera closed must surface as EPIPE, not SIGPIPE.
+signal(SIGPIPE, SIG_IGN)
+
 // This runs as the executable inside FujiKit.app (macOS attributes the
 // Bluetooth permission to the bundle), so it is launched detached with no
 // terminal. Send stdout to a log file the caller can tail, unbuffered.

@@ -232,6 +232,9 @@ final class Session: ObservableObject {
     private var heartbeatTimer: DispatchSourceTimer?
 
     init() {
+        // Belt and braces next to SO_NOSIGPIPE on every socket: a write to a
+        // socket the camera closed must surface as EPIPE, never kill the app.
+        signal(SIGPIPE, SIG_IGN)
         ble.onLog = { [weak self] line in Task { @MainActor in self?.append(line) } }
         ptp.onLog = { [weak self] line in Task { @MainActor in self?.append(line) } }
         // Full wire trace — every transaction with sent/received hex goes to

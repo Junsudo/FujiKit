@@ -84,7 +84,44 @@ public final class FujiXAppSession {
     /// transact short-circuits so the caller doesn't stack up ten-second
     /// per-op timeouts (which reads as a frozen app to the user). Cleared
     /// by `close()`.
-    public private(set) var streamDesynced = false
+    /// Guards the three socket descriptors and the desync/abort flags, so
+    /// abortIO() can be called from any thread without ioLock while another
+    /// thread is blocked inside a transact. Never held across blocking I/O;
+    /// shutdown() is not blocking, so abortIO performs it under the lock and
+    /// can never hit a descriptor number that close() freed and connect()
+    /// reused. `generation` increments on every connect().
+    private let stateLock = NSLock()
+    private var _streamDesynced = false
+    private var abortRequested = false
+    private var generation: UInt64 = 0
+    public var streamDesynced: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _streamDesynced
+    }
+    private func setDesynced(_ value: Bool) {
+        stateLock.lock(); _streamDesynced = value; stateLock.unlock()
+    }
+    private func currentGeneration() -> UInt64 {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return generation
+    }
+
+    /// Wakes every blocked socket read so an in-flight transaction unwinds
+    /// with notConnected, the enclosing batch{} releases ioLock, and every
+    /// queued transact fails fast on streamDesynced. SHUT_RD only on the
+    /// command socket: the write side stays open so close() can still put
+    /// the 8-byte goodbye on the wire. Safe from any thread.
+    public func abortIO() {
+        stateLock.lock()
+        abortRequested = true
+        _streamDesynced = true
+        let (c, e, v, gen) = (fd, eventFd, videoFd, generation)
+        if c >= 0 { shutdown(c, SHUT_RD) }
+        if e >= 0 { shutdown(e, SHUT_RDWR) }
+        if v >= 0 { shutdown(v, SHUT_RDWR) }
+        stateLock.unlock()
+        log("abortIO: generation \(gen) — read side shut on cmd=\(c) event=\(e) video=\(v); pending transact will unwind")
+    }
     /// Fuji wants the first transaction (OpenSession) numbered 1, not 0.
     private var txid: UInt32 = 1
     /// Read-only view of the next transaction id — for callers that need to
@@ -151,13 +188,23 @@ public final class FujiXAppSession {
 
         var one: Int32 = 1
         setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
+        // A send() on a socket the camera has closed (RST/EOF) or that
+        // abortIO() shut down would raise SIGPIPE and kill the process;
+        // macOS has no MSG_NOSIGNAL, so ask for EPIPE instead.
+        var noSigPipe: Int32 = 1
+        setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         // Bounded send timeout — without it, a camera that stopped reading
         // its side (TCP backpressure) makes send() block forever inside
         // sendAll and freezes close/cancel/any other transact.
         var sndTv = timeval(tv_sec: 5, tv_usec: 0)
         setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &sndTv,
                    socklen_t(MemoryLayout<timeval>.size))
+        stateLock.lock()
         fd = sock
+        generation &+= 1
+        abortRequested = false
+        _streamDesynced = false
+        stateLock.unlock()
         txid = 1
     }
 
@@ -219,8 +266,11 @@ public final class FujiXAppSession {
                 lastCaptureTxid = 0
             }
             do {
-                _ = try transact(0x1003, params: [1], readTimeout: 0.7)
-                log("close: CloseSession ok")
+                // PTP CloseSession takes NO parameters; with [1] this body
+                // answered 0x2006 ParameterNotSupported on every close and the
+                // old log line still said "ok".
+                let r = try transact(0x1003, params: [], readTimeout: 0.7)
+                log("close: CloseSession → 0x\(String(format: "%04X", r.code))")
             } catch {
                 log("close: CloseSession failed — \(error.localizedDescription)")
             }
@@ -230,14 +280,18 @@ public final class FujiXAppSession {
             catch { log("close: goodbye send failed — \(error.localizedDescription)") }
             ioLock.unlock()
         }
-        if eventFd >= 0 { Darwin.close(eventFd); log("close: 55741 event socket closed") }
-        if videoFd >= 0 { Darwin.close(videoFd); log("close: 55742 video socket closed") }
-        eventFd = -1
-        videoFd = -1
-        if fd >= 0 { Darwin.close(fd) }
+        // Aux sockets: shutdown + cancel the drainer before close, exactly
+        // like leaving liveview. A bare close() left the drainer blocked in
+        // recv() and freed the descriptor number for the next connect() —
+        // the zombie then read the NEW command socket (AUDIT 2026-09-03).
+        closeLiveviewSockets()
+        stateLock.lock()
+        let cmdFd = fd
         fd = -1
+        stateLock.unlock()
+        if cmdFd >= 0 { Darwin.close(cmdFd) }
         remoteModeReady = false
-        streamDesynced = false
+        setDesynced(false)
         isClosing = false
         log("close: done")
     }
@@ -249,6 +303,8 @@ public final class FujiXAppSession {
                                timeout: TimeInterval) throws -> Int32 {
         let sock = socket(AF_INET, SOCK_STREAM, 0)
         guard sock >= 0 else { throw FujiPTPError.notConnected }
+        var noSigPipe: Int32 = 1
+        setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         var ifIndex = if_nametoindex(interface)
         if ifIndex != 0 {
             setsockopt(sock, IPPROTO_IP, IP_BOUND_IF, &ifIndex,
@@ -318,16 +374,19 @@ public final class FujiXAppSession {
     /// instead of leaking one thread per mode switch.
     public func closeLiveviewSockets() {
         eventDrainerThread?.cancel(); eventDrainerThread = nil
-        if videoFd >= 0 {
-            shutdown(videoFd, SHUT_RDWR)
-            Darwin.close(videoFd)
-            videoFd = -1
+        stateLock.lock()
+        let (v, e) = (videoFd, eventFd)
+        videoFd = -1
+        eventFd = -1
+        if v >= 0 { shutdown(v, SHUT_RDWR) }
+        if e >= 0 { shutdown(e, SHUT_RDWR) }
+        stateLock.unlock()
+        if v >= 0 {
+            Darwin.close(v)
             log("liveview: 55742 video socket closed (reader will exit)")
         }
-        if eventFd >= 0 {
-            shutdown(eventFd, SHUT_RDWR)
-            Darwin.close(eventFd)
-            eventFd = -1
+        if e >= 0 {
+            Darwin.close(e)
             log("liveview: 55741 event socket closed (drainer exits)")
         }
     }
@@ -363,7 +422,8 @@ public final class FujiXAppSession {
         // just 55742 — video still works.
         if eventFd < 0 {
             do {
-                eventFd = try openWithRetry(port: 55741)
+                let e = try openWithRetry(port: 55741)
+                stateLock.lock(); eventFd = e; stateLock.unlock()
                 log("liveview: event socket 55741 open")
                 startEventSocketDrainer()
             } catch {
@@ -371,7 +431,8 @@ public final class FujiXAppSession {
             }
         }
         if videoFd < 0 {
-            videoFd = try openWithRetry(port: 55742)
+            let v = try openWithRetry(port: 55742)
+            stateLock.lock(); videoFd = v; stateLock.unlock()
             // 2 MB receive buffer: at 30 fps × ~26 KB the camera fills the
             // default 128 KB in ~0.35 s. If nothing drains the socket in
             // that window the camera's send blocks and its firmware stops
@@ -440,6 +501,7 @@ public final class FujiXAppSession {
         // Only one drainer per liveview session.
         eventDrainerThread?.cancel()
         let fd = eventFd
+        let gen = currentGeneration()
         let onLogLocal = onLog
         let t = Thread { [self] in
             Thread.current.name = "fuji.event.drainer"
@@ -460,6 +522,9 @@ public final class FujiXAppSession {
                 return out
             }
             while !Thread.current.isCancelled {
+                // A reconnect bumps the generation; a drainer from the old
+                // session must never read a descriptor number reused by it.
+                if self.currentGeneration() != gen { break }
                 guard let lenBytes = readN(4) else { break }
                 let len = Int(UInt32(lenBytes[0]) | UInt32(lenBytes[1])<<8 | UInt32(lenBytes[2])<<16 | UInt32(lenBytes[3])<<24)
                 guard len >= 8, len < 1 << 20, let body = readN(len - 4) else { break }
@@ -827,7 +892,10 @@ public final class FujiXAppSession {
         ioLock.lock()
         defer { ioLock.unlock() }
         if streamDesynced {
-            throw FujiPTPError.timeout("session marked desynced — refuse new I/O until reconnect")
+            // A lost channel is "not connected", not a timeout: callers
+            // (downloads, close, the keepalive) branch on that distinction.
+            log("transact: refused 0x\(String(format: "%04X", code)) — session marked desynced, reconnect required")
+            throw FujiPTPError.notConnected
         }
         let t0 = Date()
         // Collect anything the camera still owes us from a transaction we
@@ -855,7 +923,7 @@ public final class FujiXAppSession {
         do {
             try sendAll(cmd)
         } catch {
-            streamDesynced = true
+            setDesynced(true)
             throw error
         }
 
@@ -866,7 +934,7 @@ public final class FujiXAppSession {
             Self.append16(&data, code)
             Self.append32(&data, id)
             data.append(payload)        // ← was missing; header shipped with no bytes → recv hangs forever
-            do { try sendAll(data) } catch { streamDesynced = true; throw error }
+            do { try sendAll(data) } catch { setDesynced(true); throw error }
         }
 
         var dataIn: Data?
@@ -877,10 +945,21 @@ public final class FujiXAppSession {
             // an invalid length prefix indicate real desync.
             let lenData: Data
             do { lenData = try recvExactly(4) } catch {
-                // The camera owes us this one. It will answer — measured up
-                // to ~66 s late — so remember the id and collect it before
-                // the next transaction instead of letting its container be
-                // read as somebody else's answer.
+                // EOF, EPIPE, or an abortIO() shutdown: the channel is gone.
+                // That is not an owed answer — mark the stream desynced so
+                // every queued transact fails at entry, and rethrow as is.
+                if case FujiPTPError.notConnected = error {
+                    setDesynced(true)
+                    onWireLog?(String(format: "wire tx=%u %@ CHANNEL LOST after %dms — %@",
+                                      id, Self.opName(code),
+                                      Int(Date().timeIntervalSince(t0) * 1000),
+                                      error.localizedDescription))
+                    throw error
+                }
+                // A genuine receive timeout: the camera owes us this one. It
+                // will answer — measured up to ~66 s late — so remember the id
+                // and collect it before the next transaction instead of
+                // letting its container be read as somebody else's answer.
                 outstandingTxids.insert(id)
                 // If the owed set runs away, the camera is not merely slow —
                 // the channel is gone, and a large sweep would itself take
@@ -890,7 +969,7 @@ public final class FujiXAppSession {
                 // state. (Reconnect is manual — nothing here re-runs the
                 // BLE→SoftAP handshake.)
                 if outstandingTxids.count > 16 {
-                    streamDesynced = true
+                    setDesynced(true)
                     log("transact: \(outstandingTxids.count) transactions unanswered — channel desynced; reconnect required")
                     outstandingTxids.removeAll()
                 }
@@ -906,16 +985,16 @@ public final class FujiXAppSession {
             // a protocol error — recognise it so we don't mark the stream
             // desynced and log it as a failure (camlib lib.c:161-233).
             if length == 8, let body = try? recvExactly(4), Self.u32(body, 0) == 0xFFFF_FFFF {
-                streamDesynced = true
+                setDesynced(true)
                 throw FujiPTPError.timeout("camera closed the session (Fuji goodbye) — reconnect")
             }
             guard length >= 12, length < 512 * 1024 * 1024 else {
-                streamDesynced = true
+                setDesynced(true)
                 throw FujiPTPError.timeout("nonsense container length \(length)")
             }
             let rest: Data
             do { rest = try recvExactly(length - 4) }
-            catch { streamDesynced = true; throw error }
+            catch { setDesynced(true); throw error }
             let type = Self.u16(rest, 0)
             let rcode = Self.u16(rest, 2)
             // txid at rest[4..8] — libgphoto2 fujiptpip.c:547 always
@@ -1148,15 +1227,15 @@ public final class FujiXAppSession {
         let lenBytes: Data
         do { lenBytes = try recvExactly(4) }
         catch FujiPTPError.timeout(_) where tolerateIdle { return nil }
-        catch { streamDesynced = true; throw error }
+        catch { setDesynced(true); throw error }
         let length = Int(Self.u32(lenBytes, 0))
         guard length >= 12, length < 512 * 1024 * 1024 else {
-            streamDesynced = true
+            setDesynced(true)
             throw FujiPTPError.timeout("shutter: bad container length \(length)")
         }
         let rest: Data
         do { rest = try recvExactly(length - 4) }
-        catch { streamDesynced = true; throw error }
+        catch { setDesynced(true); throw error }
         let payload = rest.count > 8 ? rest.subdata(in: rest.startIndex + 8..<rest.endIndex) : Data()
         return Container(type: Self.u16(rest, 0), code: Self.u16(rest, 2), tx: Self.u32(rest, 4), payload: payload)
     }
@@ -1282,7 +1361,7 @@ public final class FujiXAppSession {
         Self.append32(&cmd1, captureTx)
         Self.append32(&cmd1, 0)   // StorageID = 0 (camera-chosen store = SD card)
         Self.append32(&cmd1, 0)   // ObjectFormatCode = 0 (any)
-        do { try sendAll(cmd1) } catch { streamDesynced = true; throw error }
+        do { try sendAll(cmd1) } catch { setDesynced(true); throw error }
         log("shutter: sent 0x100E InitiateCapture (txid=\(captureTx), StorageID=0, ObjectFormatCode=0)")
 
         var captureResp: UInt16?
@@ -1368,7 +1447,7 @@ public final class FujiXAppSession {
         Self.append16(&cmd2, 1)
         Self.append16(&cmd2, 0x9022)
         Self.append32(&cmd2, previewTx)
-        do { try sendAll(cmd2) } catch { streamDesynced = true; throw error }
+        do { try sendAll(cmd2) } catch { setDesynced(true); throw error }
         log("shutter: sent 0x9022 GetCapturePreview (txid=\(previewTx))")
 
         // Collect the remaining answers by txid: the preview, plus the

@@ -6,7 +6,11 @@ let session = FujiXAppSession()
 var failures = 0
 func fail(_ message: String) { print(message); failures += 1 }
 var logLines: [String] = []
-session.onLog = { logLines.append($0); print("[log] \($0)") }
+let logLinesLock = NSLock()   // onLog fires from the drainer/reader threads too
+session.onLog = { line in
+    logLinesLock.lock(); logLines.append(line); logLinesLock.unlock()
+    print("[log] \(line)")
+}
 
 let host = ProcessInfo.processInfo.environment["FUJI_MOCK_HOST"] ?? "127.0.0.1"
 let iface = ProcessInfo.processInfo.environment["FUJI_MOCK_IFACE"] ?? "lo0"
@@ -223,7 +227,7 @@ if setScenario(2) {
     } catch {
         fail("FAIL: shutter scenario hold — \(error)")
     }
-    let newLogs = logLines[before...]
+    logLinesLock.lock(); let newLogs = Array(logLines[before...]); logLinesLock.unlock()
     if newLogs.contains(where: { $0.contains("held-response fallback") }) {
         print("PASS: shutter scenario hold — fallback path identified in log")
     } else {
@@ -272,7 +276,7 @@ if setScenario(4) {
     } catch {
         fail("FAIL: shutter scenario emit-events — \(error)")
     }
-    let newLogs = logLines[before...]
+    logLinesLock.lock(); let newLogs = Array(logLines[before...]); logLinesLock.unlock()
     if newLogs.contains(where: { $0.contains("got 0xC004") }) {
         print("PASS: shutter scenario emit-events — 0xC004 seen by shutter")
     } else {
@@ -596,6 +600,93 @@ do {
 } catch {
     fail("FAIL: empty getPropDesc — \(error)")
 }
+
+// ====== Transfer-failure scenarios (CP-T2) ======
+// These kill the TCP session on purpose, so each one ends with a fresh
+// connect + handshake + OpenSession against the mock before the next check.
+func reconnect() -> Bool {
+    session.close()
+    do {
+        try session.connect(host: host, port: 55740, interface: iface, timeout: 3)
+        _ = try session.initHandshake(deviceName: "FujiWirelessMac", timeout: 5)
+        try session.openSession()
+        return true
+    } catch {
+        fail("FAIL: reconnect — \(error)")
+        return false
+    }
+}
+
+// Scenario 10 'peer-close': the mock closes the command socket after the
+// third chunk without a goodbye. The process must survive (no SIGPIPE), the
+// download must throw notConnected, and the session must mark itself
+// desynced so close() does not try to talk to a dead socket.
+if setScenario(10) {
+    do {
+        let d = try session.downloadObject(0x37)
+        fail("FAIL: peer-close — download returned \(d.count) B instead of throwing")
+    } catch FujiPTPError.notConnected {
+        print("PASS: peer-close — process alive, download threw notConnected")
+    } catch {
+        fail("FAIL: peer-close — wrong error \(error)")
+    }
+    if session.streamDesynced {
+        print("PASS: peer-close — session marked desynced")
+    } else {
+        fail("FAIL: peer-close — session not marked desynced after EOF")
+    }
+    if !reconnect() { exit(1) }
+} else {
+    fail("FAIL: peer-close — could not set scenario 10")
+}
+
+// Scenario 9 'hang': chunk 3 is never answered while the socket stays open.
+// A second thread calls abortIO(); the download must unwind within 3 s
+// (not the 30 s recv timeout) with notConnected, releasing the I/O lock.
+if setScenario(9) {
+    var downloadError: Error?
+    var downloadDone = false
+    let doneLock = NSLock()
+    let t = Thread {
+        do { _ = try session.downloadObject(0x37) } catch { downloadError = error }
+        doneLock.lock(); downloadDone = true; doneLock.unlock()
+    }
+    t.start()
+    Thread.sleep(forTimeInterval: 2.0)   // download is now blocked on chunk 3
+    let t0 = Date()
+    session.abortIO()
+    while Date().timeIntervalSince(t0) < 3.0 {
+        doneLock.lock(); let d = downloadDone; doneLock.unlock()
+        if d { break }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+    doneLock.lock(); let finished = downloadDone; doneLock.unlock()
+    let elapsed = Date().timeIntervalSince(t0)
+    if finished, case FujiPTPError.notConnected? = downloadError {
+        print("PASS: hang — abortIO unwound the download in \(String(format: "%.2f", elapsed)) s with notConnected")
+    } else if finished {
+        fail("FAIL: hang — download unwound but with \(String(describing: downloadError))")
+    } else {
+        fail("FAIL: hang — download still blocked 3 s after abortIO (recv not woken)")
+    }
+    if !reconnect() { exit(1) }
+} else {
+    fail("FAIL: hang — could not set scenario 9")
+}
+
+// fd-reuse regression: with the aux sockets and the 55741 drainer up,
+// close() then connect() repeatedly; a stale drainer must never steal
+// bytes from the new command socket (every post-reconnect transact must
+// answer cleanly).
+var reuseOK = true
+for i in 1...20 {
+    do { try session.openLiveviewSockets(interface: iface, host: host) } catch { fail("FAIL: fd-reuse — openLiveviewSockets #\(i): \(error)"); reuseOK = false; break }
+    if !reconnect() { reuseOK = false; break }
+    if let r = try? session.transact(0x1015, params: [0xD001], readTimeout: 2), r.ok, let d = r.data, d.count == 2 { continue }
+    fail("FAIL: fd-reuse — post-reconnect transact #\(i) did not answer cleanly"); reuseOK = false; break
+}
+if reuseOK { print("PASS: fd-reuse — 20 close/connect cycles with a live drainer, every reconnect answered cleanly") }
+_ = setScenario(0)
 
 // Mock state probe — the mock's sequence-gate verdict must reach this
 // process's exit code, otherwise gate violations only ever land in the
