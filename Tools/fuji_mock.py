@@ -346,7 +346,7 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         print(f"[{now()}] cmd:   → mock DeviceInfo {len(payload)} B + OK")
     elif code in STATE["late_data_ops"]:
         _record_op(f"WITHHELD_0x{code:04X}")
-        STATE["late_data_pending"] = (txid, code)
+        STATE["late_data_pending"] = None if STATE.get("never_answer") else (txid, code)
         print(f"[{now()}] cmd:   → withholding the answer to 0x{code:04X} tx={txid} (scenario 12)")
     elif code == 0x1008:  # GetObjectInfo
         handle = params[0] if params else 0
@@ -397,7 +397,8 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         STATE["peer_close_at_chunk"] = 3 if sc == 10 else None
         STATE["chunk_delay"] = 0.3 if sc == 13 else 0.0
         STATE["late_data_pending"] = None
-        STATE["late_data_ops"] = {0x9050} if sc == 12 else set()
+        STATE["late_data_ops"] = {0x9050} if sc in (12, 14) else set()
+        STATE["never_answer"] = (sc == 14)     # 14: withhold 0x9050 forever, no late data
         _record_op(f"SCENARIO={sc}")
         _send_container(sock, 3, 0x2001, txid)
         print(f"[{now()}] cmd:   → scenario {sc} set + OK")

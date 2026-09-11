@@ -423,7 +423,7 @@ if setScenario(7) {
     do {
         let snap = try session.refreshGallery()
         let ops = opsSinceScenario(7)
-        if ops.contains(where: { $0.hasPrefix("GetExtObjInfo") || $0 == "GetCapturePreview" }) {
+        if ops.contains(where: { $0.hasPrefix("GetExtObjInfo") || $0.hasPrefix("GetExtThumb") || $0 == "GetCapturePreview" }) {
             fail("FAIL: empty card — probes were sent; got \(ops)")
         } else {
             print("PASS: empty card — no gallery probes sent")
@@ -445,8 +445,12 @@ if setScenario(8) {
     do {
         let snap = try session.refreshGallery()
         let ops = opsSinceScenario(8)
-        if ops.contains(where: { $0.hasPrefix("GetExtObjInfo") }) && snap.objectCount == 56 {
-            print("PASS: card-56 — probes sent, objectCount 56")
+        // The 0x9054 sentinel probe is skipped by default (its payload is
+        // unused and on this card it answers late with DATA only, leaving
+        // an owed id for the whole session); 0x9055 still fetches the newest
+        // thumb and carries the gallery gate.
+        if ops.contains(where: { $0.hasPrefix("GetExtThumb(0x10000001)") }) && !ops.contains(where: { $0.hasPrefix("GetExtObjInfo") }) && snap.objectCount == 56 {
+            print("PASS: card-56 — 0x9055 sentinel sent, no 0x9054, objectCount 56")
         } else {
             fail("FAIL: card-56 — probes missing or count wrong (\(snap.objectCount.map(String.init) ?? "nil")); got \(ops)")
         }
@@ -475,6 +479,36 @@ if setScenario(11) {
     }
 } else {
     fail("FAIL: small-object — could not set scenario 11")
+}
+_ = setScenario(0)
+
+// ====== Owed-answer cost (CP-T5) ======
+// (a) late-data-only: an answer that arrives late as DATA only must be
+//     dropped from the owed set when it is discarded, and an owed id must
+//     not cost a 0.6 s sweep when nothing is pending on the socket.
+if setScenario(12) {
+    _ = try? session.transact(0x9050, readTimeout: 1)   // withheld → owed
+    let t0 = Date()
+    let r = try? session.transact(0x1015, params: [0xD001], readTimeout: 2)   // mock emits the late DATA first
+    let ms = Int(Date().timeIntervalSince(t0) * 1000)
+    if r?.ok == true && ms < 50 { print("PASS: owed late-data — next transact \(ms) ms") }
+    else { fail("FAIL: owed late-data — next transact \(ms) ms (ok=\(r?.ok ?? false))") }
+    let t1 = Date()
+    _ = try? session.transact(0x1015, params: [0xD001], readTimeout: 2)
+    let ms2 = Int(Date().timeIntervalSince(t1) * 1000)
+    if ms2 < 50 { print("PASS: owed late-data — the one after that \(ms2) ms (id dropped on discard)") }
+    else { fail("FAIL: owed late-data — the one after that \(ms2) ms; stale id still swept") }
+}
+// (b) never-answer: an id that is never answered must not tax every later
+//     command either (poll(0) gate: no bytes pending → no sweep).
+if setScenario(14) {
+    _ = try? session.transact(0x9050, readTimeout: 1)   // owed forever
+    var total = 0
+    for _ in 0..<5 {
+        let t0 = Date(); _ = try? session.transact(0x1015, params: [0xD212], readTimeout: 2); total += Int(Date().timeIntervalSince(t0) * 1000)
+    }
+    if total / 5 < 50 { print("PASS: owed never-answer — 5 polls averaged \(total / 5) ms") }
+    else { fail("FAIL: owed never-answer — 5 polls averaged \(total / 5) ms") }
 }
 _ = setScenario(0)
 

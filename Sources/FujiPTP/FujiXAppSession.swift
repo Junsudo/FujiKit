@@ -234,6 +234,17 @@ public final class FujiXAppSession {
     /// work while they are outstanding is how a slow camera turns into a
     /// desynced session, so they get collected first.
     private var outstandingTxids: Set<UInt32> = []
+    /// When each owed id was added; an answer measured up to ~66 s late
+    /// (2026-08-24), so an id older than 70 s is written off — a body that
+    /// never answers must not tax every later command.
+    private var owedSince: [UInt32: Date] = [:]
+    private static let owedTTL: TimeInterval = 70
+    /// Send the 0x9054 GetExtensionObjectInfo sentinel probe during a
+    /// gallery refresh. Off by default: its payload is never used (0x9055
+    /// fetches the newest thumb on its own) and on the current card the
+    /// body answers it ~10 s late with DATA only, leaving an owed id for
+    /// the whole session. Flip on to reproduce the old behaviour.
+    public var sendGallerySentinelInfo = false
     /// Last 0xD20C MediaRecord value seen at ownership claim.
     /// 1=RAW+JPEG→SD, 2=RAW, 3=JPEG, 4=OFF (captures go to PC pull queue only).
     public private(set) var lastMediaRecord: Int64?
@@ -369,6 +380,7 @@ public final class FujiXAppSession {
     /// last object count. Called at the end of close() and by connect().
     private func resetSessionState() {
         outstandingTxids.removeAll()
+        owedSince.removeAll()
         lastCaptureTxid = 0
         openCaptureTxid = 0
         remoteModeReady = false
@@ -943,6 +955,20 @@ public final class FujiXAppSession {
     /// Reads any containers left over from transactions we abandoned, so
     /// their late answers cannot be mistaken for the next transaction's.
     private func collectOutstanding() {
+        // Write off ids the camera will plainly never answer.
+        let expired = outstandingTxids.filter { id in
+            (owedSince[id].map { Date().timeIntervalSince($0) } ?? 0) > Self.owedTTL
+        }
+        if !expired.isEmpty {
+            log("transact: writing off unanswered tx=\(expired.sorted().map(String.init).joined(separator: ",")) after \(Int(Self.owedTTL))s")
+            for id in expired { outstandingTxids.remove(id); owedSince[id] = nil }
+        }
+        guard !outstandingTxids.isEmpty else { return }
+        // libgphoto2 pattern: look before you sweep. With nothing pending on
+        // the socket a sweep would only burn its 0.6 s read timeout — that
+        // is exactly the 600 ms every command paid after one lost answer.
+        var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        guard poll(&pfd, 1, 0) > 0 else { return }
         let owed = outstandingTxids
         var collected: [UInt32] = []
         // Short reads only — this is a sweep, not a wait.
@@ -960,6 +986,7 @@ public final class FujiXAppSession {
             if owed.contains(rtxid) {
                 collected.append(rtxid)
                 outstandingTxids.remove(rtxid)
+                owedSince[rtxid] = nil
             }
             if outstandingTxids.isEmpty { break }
         }
@@ -1045,6 +1072,7 @@ public final class FujiXAppSession {
                 // and collect it before the next transaction instead of
                 // letting its container be read as somebody else's answer.
                 outstandingTxids.insert(id)
+                owedSince[id] = Date()
                 // If the owed set runs away, the camera is not merely slow —
                 // the channel is gone, and a large sweep would itself take
                 // tens of seconds. Cap it and mark the stream desynced so
@@ -1056,6 +1084,7 @@ public final class FujiXAppSession {
                     setDesynced(true)
                     log("transact: \(outstandingTxids.count) transactions unanswered — channel desynced; reconnect required")
                     outstandingTxids.removeAll()
+                    owedSince.removeAll()
                 }
                 onWireLog?(String(format: "wire tx=%u %@ TIMEOUT after %dms (still owed) — %@",
                                   id, Self.opName(code),
@@ -1090,13 +1119,18 @@ public final class FujiXAppSession {
             switch type {
             case 2:  // data phase in
                 if rtxid != id && rtxid != 0 {
+                    // A late DATA container for an owed id is the camera's
+                    // whole answer on this body (no RESPONSE ever follows for
+                    // 0x9054) — settle the id here or it is swept forever.
+                    if outstandingTxids.remove(rtxid) != nil { owedSince[rtxid] = nil }
                     log(String(format: "transact: discarding stale data tx=%u for cmd tx=%u", rtxid, id))
                     continue
                 }
                 dataIn = rest.count > 8 ? rest.subdata(in: rest.startIndex + 8..<rest.endIndex) : Data()
             case 3:  // response
-                if rtxid == id { outstandingTxids.remove(id) }
+                if rtxid == id { outstandingTxids.remove(id); owedSince[id] = nil }
                 if rtxid != id && rtxid != 0 {
+                    if outstandingTxids.remove(rtxid) != nil { owedSince[rtxid] = nil }
                     log(String(format: "transact: discarding stale response 0x%04X tx=%u for cmd tx=%u", rcode, rtxid, id))
                     continue
                 }
@@ -2276,7 +2310,9 @@ public final class FujiXAppSession {
             // session; continuing to the NEXT one does not.)
             var sentinelThumb: Data?
 
-            if let r = try? transact(0x9054, params: [sentinel], readTimeout: 5) {
+            if !sendGallerySentinelInfo {
+                log("gallery: 0x9054 sentinel probe skipped (payload unused; late DATA-only answers left an owed id all session)")
+            } else if let r = try? transact(0x9054, params: [sentinel], readTimeout: 5) {
                 log("gallery: 0x9054 GetExtensionObjectInfo → 0x\(String(format: "%04X", r.code)) (\(r.data?.count ?? 0) B)")
                 if !r.ok { log("gallery: 0x9054 has no newest-object slot — continuing to the real enumeration") }
             } else {
