@@ -688,6 +688,89 @@ for i in 1...20 {
 if reuseOK { print("PASS: fd-reuse — 20 close/connect cycles with a live drainer, every reconnect answered cleanly") }
 _ = setScenario(0)
 
+// ====== Bounded close (CP-T3) ======
+// (a) default: a graceful close finishes in under 3 s and CloseSession is
+//     sent without parameters (the mock answers 0x2001 only then).
+do {
+    let t0 = Date()
+    logLinesLock.lock(); let before = logLines.count; logLinesLock.unlock()
+    session.close(deadline: Date().addingTimeInterval(6), releaseOwnership: false)
+    let elapsed = Date().timeIntervalSince(t0)
+    logLinesLock.lock(); let lines = Array(logLines[before...]); logLinesLock.unlock()
+    if elapsed < 3.0 { print("PASS: close default — graceful close in \(String(format: "%.2f", elapsed)) s") }
+    else { fail("FAIL: close default — took \(String(format: "%.1f", elapsed)) s (limit 3.0)") }
+    if lines.contains(where: { $0.contains("CloseSession → 0x2001") }) { print("PASS: close default — CloseSession → 0x2001") }
+    else { fail("FAIL: close default — no 'CloseSession → 0x2001' line; got \(lines.filter { $0.contains("close:") })") }
+}
+if !reconnect() { exit(1) }
+
+// (b) hang: with a download blocked on chunk 3 (socket alive, no answer),
+//     close(deadline: +6 s) must return within the deadline via the abort
+//     path, the download thread must be unwound, and the goodbye must
+//     still reach the mock.
+if setScenario(9) {
+    var dlError: Error?; var dlDone = false; let dlLock = NSLock()
+    let t = Thread {
+        do { _ = try session.downloadObject(0x37) } catch { dlError = error }
+        dlLock.lock(); dlDone = true; dlLock.unlock()
+    }
+    t.start()
+    Thread.sleep(forTimeInterval: 2.0)
+    let t0 = Date()
+    logLinesLock.lock(); let before = logLines.count; logLinesLock.unlock()
+    session.close(deadline: Date().addingTimeInterval(6), releaseOwnership: false)
+    let elapsed = Date().timeIntervalSince(t0)
+    Thread.sleep(forTimeInterval: 0.2)
+    dlLock.lock(); let done = dlDone; dlLock.unlock()
+    logLinesLock.lock(); let lines = Array(logLines[before...]); logLinesLock.unlock()
+    if elapsed <= 6.0 { print("PASS: close under hang — returned in \(String(format: "%.2f", elapsed)) s") }
+    else { fail("FAIL: close under hang — did not return in 6 s (took \(String(format: "%.1f", elapsed)) s)") }
+    if done, case FujiPTPError.notConnected? = dlError { print("PASS: close under hang — download unwound with notConnected") }
+    else { fail("FAIL: close under hang — download state done=\(done) error=\(String(describing: dlError))") }
+    if lines.contains(where: { $0.contains("goodbye") && !$0.contains("failed") }) { print("PASS: close under hang — goodbye attempted on the abort path") }
+    else { fail("FAIL: close under hang — no goodbye line; got \(lines.filter { $0.contains("close:") })") }
+} else {
+    fail("FAIL: close under hang — could not set scenario 9")
+}
+if !reconnect() { exit(1) }
+
+// (c) concurrent close: a second close() must wait for the first to
+//     complete instead of returning at once (⌘Q during a close).
+do {
+    var endA = Date.distantPast, endB = Date.distantPast
+    let lock = NSLock()
+    let a = Thread { session.close(deadline: Date().addingTimeInterval(6), releaseOwnership: false); lock.lock(); endA = Date(); lock.unlock() }
+    a.start()
+    Thread.sleep(forTimeInterval: 0.05)
+    let b = Thread { session.close(deadline: Date().addingTimeInterval(6), releaseOwnership: false); lock.lock(); endB = Date(); lock.unlock() }
+    b.start()
+    let deadline = Date().addingTimeInterval(8)
+    while Date() < deadline { lock.lock(); let ok = endA != .distantPast && endB != .distantPast; lock.unlock(); if ok { break }; Thread.sleep(forTimeInterval: 0.02) }
+    lock.lock(); let ea = endA, eb = endB; lock.unlock()
+    if ea == .distantPast || eb == .distantPast { fail("FAIL: concurrent close — a call never returned") }
+    else if eb.timeIntervalSince(ea) >= -0.01 { print("PASS: concurrent close — second close returned with (or after) the first") }
+    else { fail("FAIL: concurrent close — second close returned \(String(format: "%.2f", ea.timeIntervalSince(eb))) s BEFORE the first finished") }
+}
+if !reconnect() { exit(1) }
+
+// (d) owed-id carry-over: an answer still owed at close() must not tax the
+//     first command of the NEXT connection with a 0.6 s sweep.
+if setScenario(12) {
+    _ = try? session.transact(0x9050, readTimeout: 1)   // withheld → owed
+    _ = setScenario(0)
+    session.close(deadline: Date().addingTimeInterval(6), releaseOwnership: false)
+    if reconnect() {
+        let t0 = Date()
+        let r = try? session.transact(0x1015, params: [0xD001], readTimeout: 2)
+        let ms = Int(Date().timeIntervalSince(t0) * 1000)
+        if r?.ok == true && ms < 50 { print("PASS: owed carry-over — first transact after reconnect took \(ms) ms") }
+        else { fail("FAIL: owed carry-over — first transact after reconnect took \(ms) ms (ok=\(r?.ok ?? false))") }
+    } else { exit(1) }
+} else {
+    fail("FAIL: owed carry-over — could not set scenario 12")
+}
+_ = setScenario(0)
+
 // Mock state probe — the mock's sequence-gate verdict must reach this
 // process's exit code, otherwise gate violations only ever land in the
 // mock's stdout. 0x9FFF GetMockState is a test-only control opcode that

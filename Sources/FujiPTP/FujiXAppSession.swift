@@ -202,16 +202,26 @@ public final class FujiXAppSession {
         stateLock.lock()
         fd = sock
         generation &+= 1
-        abortRequested = false
-        _streamDesynced = false
         stateLock.unlock()
+        resetSessionState()
         txid = 1
     }
 
     /// Guard so repeated close() calls (e.g. user clicking the button while
     /// the first close is still in flight) are no-ops instead of stacking
     /// up new transacts on the same socket.
-    private var isClosing = false
+    /// close() bookkeeping, all under stateLock. `closing` makes queued
+    /// transacts fail at entry and skips the owed-answer sweep;
+    /// `closeInProgress` lets a second close() (⌘Q during a close) wait for
+    /// the first to finish instead of returning while CloseSession is still
+    /// on the wire.
+    private var closing = false
+    private var closeInProgress = false
+    private let closeCondition = NSCondition()
+    private func isClosingNow() -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return closing
+    }
 
     /// Transaction ID of the most recent InitiateOpenCapture (0x101C).
     /// Overwritten by both the bootstrap step 4 and the second call during
@@ -231,34 +241,86 @@ public final class FujiXAppSession {
     /// FujiHelpers.parse902B for the camera's authoritative prop set.
     public private(set) var lastDeviceInfoBlob: Data?
 
+    /// Convenience: user-initiated close with the default 6 s budget.
     public func close() {
-        ioLock.lock()
-        if isClosing || fd < 0 {
-            ioLock.unlock()
+        close(deadline: nil, releaseOwnership: false)
+    }
+
+    /// Closes the session within `deadline` (default now + 6 s), whatever
+    /// the command channel is doing.
+    ///
+    /// Graceful path — the lock is free within 2 s and the stream is not
+    /// desynced: under ONE ioLock acquisition, optionally D207 = 1 (only if
+    /// the app claimed ownership), one short event drain, TerminateOpenCapture
+    /// for the entry txid, CloseSession with no parameters, and the 8-byte
+    /// Fuji goodbye. Every step gets a 0.7 s read timeout (or less when the
+    /// deadline is closer) and the owed-answer sweep is skipped: nothing is
+    /// worth protecting on the way out.
+    ///
+    /// Abort path — the lock is held by a stalled transfer, or the stream is
+    /// already desynced: abortIO() wakes the blocked read (the transact
+    /// throws, batch{} releases ioLock), the goodbye is pushed with
+    /// MSG_DONTWAIT on the still-open write side, then the descriptors close.
+    ///
+    /// A second concurrent call waits (up to its own deadline) for the first
+    /// to complete. Idempotent once the session is closed.
+    public func close(deadline: Date?, releaseOwnership: Bool) {
+        let deadline = deadline ?? Date().addingTimeInterval(6)
+        let t0 = Date()
+        stateLock.lock()
+        if closeInProgress {
+            stateLock.unlock()
+            closeCondition.lock()
+            while true {
+                stateLock.lock(); let still = closeInProgress; stateLock.unlock()
+                if !still { break }
+                if !closeCondition.wait(until: deadline) { break }
+            }
+            closeCondition.unlock()
+            log("close: second caller waited \(Int(Date().timeIntervalSince(t0) * 1000))ms for the in-flight close")
             return
         }
-        isClosing = true
-        ioLock.unlock()
+        if fd < 0 { stateLock.unlock(); return }
+        closeInProgress = true
+        closing = true
+        let desyncedAtEntry = _streamDesynced
+        stateLock.unlock()
+        defer {
+            stateLock.lock(); closeInProgress = false; stateLock.unlock()
+            closeCondition.lock(); closeCondition.broadcast(); closeCondition.unlock()
+        }
 
-        // Match libfuji's ptp_report_error() + fuji_end_liveview() sequence
-        // exactly — an earlier draft also wrote ClientState=2 (VIEW_ALL_IMGS)
-        // which is a gallery MODE inside remote, not a release: it told the
-        // camera to stay in remote-mode UI. Removing that lets the body
-        // return to normal shooting when the socket closes.
-        //
-        //   1. Drain events (getprop 0xD212). libfuji does this first.
-        //   2. TerminateOpenCapture (0x1018) with the last 0x101C txid.
-        //   3. CloseSession (0x1003).
-        //   4. Fuji goodbye 08 00 00 00 ff ff ff ff on the command socket.
-        //   5. Close command socket. Aux sockets get closed on the way
-        //      out — libfuji leaks them to OS teardown; we close explicitly.
-        //
-        // Short timeouts — macOS willTerminate gives ~5 s before SIGKILL.
-        if !streamDesynced {
-            drainEvents("close")
+        func remaining() -> TimeInterval { max(0.2, deadline.timeIntervalSinceNow) }
+        func step() -> TimeInterval { min(0.7, remaining()) }
+
+        // 1. Bounded wait for the command channel.
+        let lockWait = min(2.0, remaining())
+        let gotLock = ioLock.lock(before: Date().addingTimeInterval(lockWait))
+        var path = "graceful"
+        if !gotLock {
+            path = "abort (channel busy \(Int(lockWait * 1000))ms)"
+            abortIO()            // the holder's recv returns 0 → transact throws → batch unwinds
+            ioLock.lock()        // now free within a few ms
+        } else if desyncedAtEntry || streamDesynced {
+            path = "abort (stream desynced)"
+        }
+        defer { ioLock.unlock() }
+
+        let goodbye = Data([0x08, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff])
+        if path == "graceful" {
+            // Match libfuji's ptp_report_error() + fuji_end_liveview() order:
+            // drain, TerminateOpenCapture, CloseSession, goodbye. D207 release
+            // first, only when the app actually took priority.
+            if releaseOwnership {
+                do { try setProp16(0xD207, 1, readTimeout: step()); log("close: D207 PriorityMode = 1 (camera) ok") }
+                catch { log("close: D207 release failed — \(error.localizedDescription)") }
+            }
+            if let events = try? pollEvents(readTimeout: min(0.5, remaining())), !events.isEmpty {
+                log("close: drained \(events.count) events")
+            }
             if lastCaptureTxid != 0 {
                 do {
-                    _ = try transact(0x1018, params: [lastCaptureTxid], readTimeout: 0.7)
+                    _ = try transact(0x1018, params: [lastCaptureTxid], readTimeout: step())
                     log("close: TerminateOpenCapture(txid=\(lastCaptureTxid)) ok")
                 } catch {
                     log("close: TerminateOpenCapture failed — \(error.localizedDescription)")
@@ -269,16 +331,23 @@ public final class FujiXAppSession {
                 // PTP CloseSession takes NO parameters; with [1] this body
                 // answered 0x2006 ParameterNotSupported on every close and the
                 // old log line still said "ok".
-                let r = try transact(0x1003, params: [], readTimeout: 0.7)
+                let r = try transact(0x1003, params: [], readTimeout: step())
                 log("close: CloseSession → 0x\(String(format: "%04X", r.code))")
             } catch {
                 log("close: CloseSession failed — \(error.localizedDescription)")
             }
-            let goodbye = Data([0x08, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff])
-            ioLock.lock()
             do { try sendAll(goodbye); log("close: goodbye packet sent") }
             catch { log("close: goodbye send failed — \(error.localizedDescription)") }
-            ioLock.unlock()
+        } else {
+            // Abort path: the write side is still open after SHUT_RD, so the
+            // goodbye can go out — but never wait on a back-pressured camera.
+            stateLock.lock(); let c = fd; stateLock.unlock()
+            if c >= 0 {
+                let sent = goodbye.withUnsafeBytes { raw in send(c, raw.baseAddress, goodbye.count, MSG_DONTWAIT) }
+                log(sent == goodbye.count ? "close: goodbye packet sent (abort path, non-blocking)"
+                                          : "close: goodbye not sent on the abort path (send returned \(sent))")
+                shutdown(c, SHUT_WR)
+            }
         }
         // Aux sockets: shutdown + cancel the drainer before close, exactly
         // like leaving liveview. A bare close() left the drainer blocked in
@@ -290,10 +359,25 @@ public final class FujiXAppSession {
         fd = -1
         stateLock.unlock()
         if cmdFd >= 0 { Darwin.close(cmdFd) }
+        resetSessionState()
+        log("close: done (\(path)) in \(Int(Date().timeIntervalSince(t0) * 1000))ms")
+    }
+
+    /// Everything the next connect() must not inherit: owed answers (txid
+    /// restarts at 1, so a stale id would shadow a real one), capture txids,
+    /// the desync/abort/closing flags, the remote-mode readiness, and the
+    /// last object count. Called at the end of close() and by connect().
+    private func resetSessionState() {
+        outstandingTxids.removeAll()
+        lastCaptureTxid = 0
+        openCaptureTxid = 0
         remoteModeReady = false
-        setDesynced(false)
-        isClosing = false
-        log("close: done")
+        lastKnownObjectCount = nil
+        stateLock.lock()
+        _streamDesynced = false
+        abortRequested = false
+        closing = false
+        stateLock.unlock()
     }
 
     /// Blocking TCP connect to `port` on the camera, pinned to `interface`.
@@ -900,7 +984,7 @@ public final class FujiXAppSession {
         let t0 = Date()
         // Collect anything the camera still owes us from a transaction we
         // gave up on, before adding another one to the queue.
-        if !outstandingTxids.isEmpty { collectOutstanding() }
+        if !outstandingTxids.isEmpty && !isClosingNow() { collectOutstanding() }
         let id = txid
         txid &+= 1
 
@@ -1887,8 +1971,8 @@ public final class FujiXAppSession {
 
     /// One 0xD212 poll: `u16 count` then count × {u16 code, u32 value}.
     /// A refused read means "no events", per libfuji — not an error.
-    public func pollEvents() throws -> [(code: UInt16, value: UInt32)] {
-        let reply = try transact(0x1015, params: [0xD212])
+    public func pollEvents(readTimeout: TimeInterval = 10) throws -> [(code: UInt16, value: UInt32)] {
+        let reply = try transact(0x1015, params: [0xD212], readTimeout: readTimeout)
         guard reply.ok, let d = reply.data, d.count >= 2 else { return [] }
         // Length-tolerant parse: take min(declared count, what the bytes
         // hold), and surface any disagreement instead of dropping it —

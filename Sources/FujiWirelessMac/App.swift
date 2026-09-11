@@ -265,26 +265,42 @@ final class Session: ObservableObject {
         ) { [weak self] _ in
             guard let self else { return }
             self.append("app terminating — running clean shutdown")
-            // Synchronous: ptp.close() sends CloseSession + goodbye. Blocks
-            // up to a few seconds thanks to SO_RCVTIMEO/SO_SNDTIMEO. That's
-            // fine — willTerminate runs before the process actually exits.
-            self.ptp.close()
+            // Synchronous and BOUNDED: macOS gives willTerminate only a few
+            // seconds before SIGKILL. If a close is already in flight this
+            // waits for it (up to the same budget) instead of returning while
+            // CloseSession is still on the wire.
+            self.ptp.close(deadline: Date().addingTimeInterval(3), releaseOwnership: self.claimOwnership)
+            self.writeCleanShutdownMarker()
+        }
+    }
+
+    /// Marker for whoever reads the file after a crash: if this line is
+    /// missing at the end of a session, the process was killed rather than
+    /// shut down cleanly. SwiftUI never runs Session.deinit on ⌘Q, so the
+    /// terminate hook writes it too; written at most once.
+    private var wroteCleanMarker = false
+    private func writeCleanShutdownMarker() {
+        guard !wroteCleanMarker, let h = logFileHandle else { return }
+        wroteCleanMarker = true
+        let stamp = Self.iso.string(from: Date())
+        let line = "\(stamp) --- session ended cleanly ---\n"
+        if let data = line.data(using: .utf8) {
+            try? h.write(contentsOf: data)
+            try? h.synchronize()
         }
     }
 
     deinit {
         heartbeatTimer?.cancel()
-        // Marker for whoever reads the file after a crash: if this line is
-        // missing at the end of a session, the process was killed rather
-        // than shut down cleanly. Write directly to the file handle since
-        // deinit runs off the main actor.
-        if let h = logFileHandle {
-            let stamp = Self.iso.string(from: Date())
-            let line = "\(stamp) --- session ended cleanly ---\n"
-            if let data = line.data(using: .utf8) {
-                try? h.write(contentsOf: data)
-                try? h.synchronize()
-            }
+        // deinit is nonisolated: write the marker inline (stored properties
+        // are reachable here) under the same once-only flag the terminate
+        // hook uses.
+        guard !wroteCleanMarker, let h = logFileHandle else { return }
+        wroteCleanMarker = true
+        let stamp = Self.iso.string(from: Date())
+        if let data = "\(stamp) --- session ended cleanly ---\n".data(using: .utf8) {
+            try? h.write(contentsOf: data)
+            try? h.synchronize()
         }
     }
 
@@ -708,7 +724,7 @@ final class Session: ObservableObject {
         stopLiveview()
         stopFetchThumbs()
         stopKeepalive()
-        ptp.close()
+        ptp.close(deadline: Date().addingTimeInterval(3), releaseOwnership: claimOwnership)
         Task { await self.ble.disconnect() }
         if phase != .idle { phase = .idle }
     }
@@ -718,23 +734,32 @@ final class Session: ObservableObject {
     /// deliver the CloseSession opcode + Fuji goodbye packet before the
     /// socket is torn down — the camera then leaves remote mode on its
     /// own instead of needing a battery pull.
+    /// True from the first close click until the session is down; a second
+    /// click is a no-op (the library-side close also waits for an in-flight
+    /// one, so ⌘Q during a close still finishes the sequence).
+    @Published private(set) var isClosingSession = false
+
     func close() {
+        guard !isClosingSession else { append("close: already closing"); return }
+        isClosingSession = true
         append("close: user requested")
         // Stop keepalive first so it doesn't race the goodbye transact on
         // the command socket lock.
         stopKeepalive()
         stopLiveview()
         stopFetchThumbs()
+        let releaseOwnership = claimOwnership
         Task {
-            // Run ptp.close() off the main actor since it blocks on send
-            // and the CloseSession recv (up to 2 s each).
-            // Release camera ownership so the body's physical dials come back
-            // to life before we drop the session.
-            await Task.detached { [weak self] in self?.ptp.releaseAppOwnership() }.value
-            await Task.detached { [weak self] in self?.ptp.close() }.value
+            // One bounded call, off the main actor: D207 release (only if we
+            // claimed priority), drain, TerminateOpenCapture, CloseSession,
+            // goodbye — or the abort path when a transfer holds the channel.
+            await Task.detached { [weak self] in
+                self?.ptp.close(deadline: Date().addingTimeInterval(6), releaseOwnership: releaseOwnership)
+            }.value
             await self.ble.disconnect()
             self.append("disconnected — camera should be back in normal mode")
             if self.phase != .idle { self.phase = .idle }
+            self.isClosingSession = false
         }
     }
 
