@@ -105,6 +105,36 @@ public final class FujiXAppSession {
         stateLock.lock(); defer { stateLock.unlock() }
         return generation
     }
+    /// True while downloadObject holds the command channel. Read from any
+    /// thread; enterRemoteMode refuses instead of queueing behind it.
+    private var _transferActive = false
+    public var transferActive: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _transferActive
+    }
+    private func setTransferActive(_ value: Bool) {
+        stateLock.lock(); _transferActive = value; stateLock.unlock()
+    }
+    /// abortIO() was called since the last connect/close: retry loops
+    /// (aux reconnect, post-capture readiness) must stop instead of
+    /// burning their budget against a socket that is going away.
+    private func isAbortRequested() -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return abortRequested
+    }
+    /// Why an object transfer should stop between chunks, or nil to keep
+    /// going. The caller's flag and a close() in progress both end the pull
+    /// cooperatively (stream stays in sync); an abortIO() means the socket
+    /// is already gone.
+    private func transferStopReason(_ shouldContinue: (() -> Bool)?) -> FujiPTPError? {
+        stateLock.lock()
+        let (aborted, closingNow) = (abortRequested, closing)
+        stateLock.unlock()
+        if aborted { return .notConnected }
+        if closingNow { return .cancelled }
+        if let sc = shouldContinue, !sc() { return .cancelled }
+        return nil
+    }
 
     /// Wakes every blocked socket read so an in-flight transaction unwinds
     /// with notConnected, the enclosing batch{} releases ioLock, and every
@@ -500,6 +530,7 @@ public final class FujiXAppSession {
         func openWithRetry(port: UInt16) throws -> Int32 {
             var lastError: Error?
             for attempt in 1...4 {
+                if isAbortRequested() { throw FujiPTPError.notConnected }
                 do {
                     return try openAuxSocket(host: host, port: port,
                                              interface: interface, timeout: 3)
@@ -1268,6 +1299,10 @@ public final class FujiXAppSession {
         let deadline = Date().addingTimeInterval(budget)
         var attempt = 0
         while Date() < deadline {
+            if isAbortRequested() {
+                log("post-capture: abort requested — giving up the readiness wait")
+                return false
+            }
             attempt += 1
             do {
                 try setProp16(0xDF01, 22, readTimeout: 4)
@@ -2452,9 +2487,19 @@ public final class FujiXAppSession {
     ///   2. GetObjectInfo (0x1008, standard PTP)
     ///   3. GetPartialObject (0x101B) loop until full size fetched
     ///   4. SetPropValue16 0xD226 = 2  (epilogue — libfuji sets 2 not 0)
+    ///
+    /// `shouldContinue` is polled before every chunk; when it returns false
+    /// (or close() has begun) the pull stops between two complete
+    /// transactions, runs the epilogue, and throws `FujiPTPError.cancelled`
+    /// with the stream still in sync. `transferActive` is true for the
+    /// whole call so enterRemoteMode can refuse instead of queueing.
     public func downloadObject(_ handle: UInt32,
-                                progress: ((Int, Int) -> Void)? = nil) throws -> Data {
+                                progress: ((Int, Int) -> Void)? = nil,
+                                shouldContinue: (() -> Bool)? = nil) throws -> Data {
         return try batch {
+            if let stop = transferStopReason(shouldContinue) { throw stop }
+            setTransferActive(true)
+            defer { setTransferActive(false) }
             // Exact order from libfuji fuji_download_file_ex (fuji.c:790-860):
             // D227 EnableCorrectFileSize = 1 BEFORE GetObjectInfo, then
             // D226 CompressSmall = 2, then GetObjectInfo — only with D227=1
@@ -2483,7 +2528,14 @@ public final class FujiXAppSession {
             let chunkSize: UInt32 = 1024 * 1024
             var out = Data()
             var offset: UInt32 = 0
+            var cancelled = false
             while true {
+                if let stop = transferStopReason(shouldContinue) {
+                    if case .notConnected = stop { throw stop }
+                    log("download: cancelled after \(out.count) B (expected \(total)) — stream in sync")
+                    cancelled = true
+                    break
+                }
                 let reply = try transact(0x101B,
                                          params: [handle, offset, chunkSize],
                                          readTimeout: 30)
@@ -2500,9 +2552,11 @@ public final class FujiXAppSession {
                 else if d.count < Int(chunkSize) { break }
             }
 
-            // Epilogue: restore.
+            // Epilogue: restore. Runs on cancel too — the stream is in sync
+            // and D227=1 must not leak into the next GetObjectInfo.
             try? setProp16(0xD227, 0, readTimeout: 3)
             try? setProp16(0xD226, 2, readTimeout: 3)
+            if cancelled { throw FujiPTPError.cancelled }
 
             log("download: pulled \(out.count) B (expected \(total))")
             return out
@@ -2532,7 +2586,13 @@ public final class FujiXAppSession {
     @discardableResult
     public func enterRemoteMode(interface: String = "en0",
                                 host: String = "192.168.0.1") throws -> Data? {
-        try batch { try enterRemoteModeLocked(interface: interface, host: host) }
+        // Checked before taking ioLock: a mode switch queued behind a
+        // multi-second pull is exactly the hang the app used to show.
+        if transferActive {
+            log("liveview: entry refused — an object transfer holds the command channel")
+            throw FujiPTPError.busy("object transfer in progress")
+        }
+        return try batch { try enterRemoteModeLocked(interface: interface, host: host) }
     }
 
     private func enterRemoteModeLocked(interface: String,

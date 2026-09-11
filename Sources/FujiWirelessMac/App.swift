@@ -121,6 +121,13 @@ final class Session: ObservableObject {
     /// Progress state for a download in flight: current handle + bytes read.
     @Published private(set) var downloadStatus: String?
     private var downloadTask: Task<Void, Never>?
+    /// Full-size preview pull for the open sheet; cancelled when the sheet
+    /// closes, another photo is tapped, the mode switches, or the session
+    /// closes. The library polls Task.isCancelled between chunks.
+    private var previewTask: Task<Void, Never>?
+    /// The sync flow (outer loop) and its in-flight per-object pull.
+    private var syncTask: Task<Void, Never>?
+    private var syncDownloadTask: Task<String?, Never>?
     @Published private(set) var liveviewFrames: Int = 0
     @Published private(set) var liveviewBytes: Int = 0
     /// Latest liveview frame already decoded to NSImage on a background task
@@ -410,6 +417,11 @@ final class Session: ObservableObject {
     /// stream is stopped.
     func switchMode(_ newMode: CameraMode) {
         guard case .ready = phase, !isBusy else { return }
+        // A preview/download pull holds the command channel for seconds;
+        // queueing the mode switch behind it is the hang users saw. Cancel
+        // the pull (it unwinds between chunks) and wait, bounded, for the
+        // channel — enterRemoteMode refuses outright if it is still held.
+        if ptp.transferActive { cancelTransfers("mode switch to \(newMode)") }
         // NOTE: don't stopLiveview() here (which closes aux sockets). If we
         // close before sending TerminateOpenCapture, the Terminate hangs
         // ("camera stopped answering mid-read") because the camera relies
@@ -420,6 +432,14 @@ final class Session: ObservableObject {
         isBusy = true
         Task {
             defer { self.isBusy = false }
+            var waitedTicks = 0
+            while self.ptp.transferActive, waitedTicks < 40 {
+                try? await Task.sleep(nanoseconds: 100_000_000); waitedTicks += 1
+            }
+            if self.ptp.transferActive {
+                self.append("switchMode: a transfer still holds the channel after 4 s — refused, try again")
+                return
+            }
             let cs = newMode.clientState
             // Snapshot the previous mode on the main actor before entering the
             // detached PTP batch — the batch runs on a background thread and
@@ -721,6 +741,7 @@ final class Session: ObservableObject {
 
     func cancel() {
         work?.cancel(); work = nil
+        cancelTransfers("session cancelled")
         stopLiveview()
         stopFetchThumbs()
         stopKeepalive()
@@ -746,6 +767,7 @@ final class Session: ObservableObject {
         // Stop keepalive first so it doesn't race the goodbye transact on
         // the command socket lock.
         stopKeepalive()
+        cancelTransfers("session closing")
         stopLiveview()
         stopFetchThumbs()
         let releaseOwnership = claimOwnership
@@ -1777,7 +1799,9 @@ final class Session: ObservableObject {
         let wasLive = (mode == .liveview)
         let previousHandles = Set(handles)
         append("sync: switching to gallery to fetch handles")
-        Task {
+        syncTask?.cancel()
+        syncTask = Task {
+            defer { self.syncTask = nil }
             // 1. Switch to gallery. switchMode manages isBusy internally.
             self.switchMode(.gallery)
             for _ in 0..<60 {
@@ -1791,18 +1815,22 @@ final class Session: ObservableObject {
             let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
             var ok = 0
             for h in fresh {
+                if Task.isCancelled { self.append("sync: cancelled"); break }
                 let outURL = downloadsDir.appendingPathComponent(String(format: "GFX100RF_%08X.jpg", h))
                 self.append(String(format: "sync: downloading 0x%08X → %@", h, outURL.lastPathComponent))
-                let result = await Task.detached { [weak self] () -> String? in
+                let pull = Task.detached { [weak self] () -> String? in
                     guard let self else { return "session gone" }
                     do {
-                        let data = try self.ptp.downloadObject(h)
+                        let data = try self.ptp.downloadObject(h, shouldContinue: { !Task.isCancelled })
                         try data.write(to: outURL)
                         return nil
                     } catch {
                         return error.localizedDescription
                     }
-                }.value
+                }
+                self.syncDownloadTask = pull
+                let result = await pull.value
+                self.syncDownloadTask = nil
                 if let err = result {
                     self.append(String(format: "sync: 0x%08X FAILED — %@", h, err))
                 } else {
@@ -2304,27 +2332,34 @@ final class Session: ObservableObject {
     func openPreview(_ handle: UInt32) {
         previewHandle = handle
         previewJPEG = nil
-        Task {
-            let jpeg: Data? = await Task.detached { [weak self] () -> Data? in
-                guard let self else { return nil }
-                do { return try self.ptp.downloadObject(handle) }
-                catch {
-                    await MainActor.run {
-                        self.append(String(format: "preview 0x%08X failed — %@",
-                                           handle, error.localizedDescription as CVarArg))
-                    }
-                    return nil
+        // Tapping another photo cancels the pull for the previous one.
+        previewTask?.cancel()
+        previewTask = Task.detached { [weak self] in
+            guard let self else { return }
+            var jpeg: Data?
+            do {
+                jpeg = try self.ptp.downloadObject(handle, shouldContinue: { !Task.isCancelled })
+            } catch FujiPTPError.cancelled {
+                await MainActor.run { self.append(String(format: "preview 0x%08X cancelled", handle)) }
+            } catch {
+                await MainActor.run {
+                    self.append(String(format: "preview 0x%08X failed — %@",
+                                       handle, error.localizedDescription as CVarArg))
                 }
-            }.value
-            // If user closed the sheet before download finished, drop the result.
-            guard self.previewHandle == handle else { return }
-            self.previewJPEG = jpeg
+            }
+            let result = jpeg
+            await MainActor.run {
+                // If user closed the sheet before download finished, drop the result.
+                guard self.previewHandle == handle else { return }
+                self.previewJPEG = result
+            }
         }
     }
 
     func closePreview() {
         previewHandle = nil
         previewJPEG = nil
+        previewTask?.cancel(); previewTask = nil
     }
 
     /// Downloads every handle in `selected` to `~/Downloads/FujiWireless/`.
@@ -2354,11 +2389,14 @@ final class Session: ObservableObject {
                     self.downloadStatus = "downloading \(i + 1)/\(handles.count): \(name)"
                 }
                 do {
-                    let bytes = try self.ptp.downloadObject(handle)
+                    let bytes = try self.ptp.downloadObject(handle, shouldContinue: { !Task.isCancelled })
                     try bytes.write(to: url)
                     await MainActor.run {
                         self.append("download: \(name) (\(bytes.count) B) ok")
                     }
+                } catch FujiPTPError.cancelled {
+                    await MainActor.run { self.append("download: \(name) cancelled") }
+                    break
                 } catch {
                     await MainActor.run {
                         self.append("download: \(name) failed — \(error.localizedDescription)")
@@ -2375,6 +2413,18 @@ final class Session: ObservableObject {
     func stopDownload() {
         downloadTask?.cancel(); downloadTask = nil
         downloadStatus = nil
+    }
+
+    /// Cancels every object pull that may hold the command channel. Each
+    /// pull polls its task's cancellation between chunks, so the channel
+    /// frees within one chunk (≤ 1 MiB) instead of at end-of-object.
+    private func cancelTransfers(_ why: String) {
+        var n = 0
+        if let t = previewTask { t.cancel(); previewTask = nil; n += 1 }
+        if downloadTask != nil { stopDownload(); n += 1 }
+        if let t = syncDownloadTask { t.cancel(); syncDownloadTask = nil; n += 1 }
+        if let t = syncTask { t.cancel(); syncTask = nil; n += 1 }
+        if n > 0 { append("transfer: cancelling \(n) pull(s) — \(why)") }
     }
 
     /// Writes a single-property test to a stored slot — enough to prove the

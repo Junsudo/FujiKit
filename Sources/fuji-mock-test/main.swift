@@ -803,6 +803,110 @@ if setScenario(12) {
 } else {
     fail("FAIL: owed carry-over — could not set scenario 12")
 }
+
+// ====== Cooperative cancel + transfer-busy refusal (CP-T4) ======
+// Scenario 13 'slow-chunks': 30 MiB object, 300 ms per chunk (~9 s total).
+// The app cancels a preview download by flipping a flag the library polls
+// between chunks: 1 s in, the download must end within 2 s with
+// FujiPTPError.cancelled, the stream must stay in sync (no socket abort),
+// and transferActive must be true during the pull and false afterwards.
+// While the pull holds the channel, enterRemoteMode must refuse with
+// FujiPTPError.busy in well under a second instead of queueing on ioLock.
+final class CancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+    func set() { lock.lock(); value = true; lock.unlock() }
+}
+if setScenario(13) {
+    let flag = CancelFlag()
+    var dlError: Error?
+    var dlBytes = -1
+    var dlDone = false
+    let dlLock = NSLock()
+    let dlThread = Thread {
+        do { dlBytes = try session.downloadObject(0x37, shouldContinue: { !flag.isSet }).count }
+        catch { dlError = error }
+        dlLock.lock(); dlDone = true; dlLock.unlock()
+    }
+    dlThread.start()
+    Thread.sleep(forTimeInterval: 1.0)   // ~3 chunks in, channel held
+    if session.transferActive {
+        print("PASS: cancel — transferActive is true while the pull holds the channel")
+    } else {
+        fail("FAIL: cancel — transferActive false during an active pull")
+    }
+    // Refusal check runs on its own thread so a blocking (RED) library
+    // cannot stall the test for the whole 9 s pull.
+    var entryError: Error?
+    var entryReturned = false
+    var entryDone = false
+    let entryLock = NSLock()
+    let tEntry = Date()
+    let entryThread = Thread {
+        do { _ = try session.enterRemoteMode(interface: iface, host: host); entryReturned = true }
+        catch { entryError = error }
+        entryLock.lock(); entryDone = true; entryLock.unlock()
+    }
+    entryThread.start()
+    while Date().timeIntervalSince(tEntry) < 1.0 {
+        entryLock.lock(); let d = entryDone; entryLock.unlock()
+        if d { break }
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+    entryLock.lock(); let entryFinished = entryDone; entryLock.unlock()
+    let entryMs = Int(Date().timeIntervalSince(tEntry) * 1000)
+    if entryFinished, case FujiPTPError.busy? = entryError {
+        print("PASS: busy — enterRemoteMode refused in \(entryMs) ms while a transfer held the channel")
+    } else if entryFinished, entryReturned {
+        fail("FAIL: busy — enterRemoteMode ran during an active transfer instead of refusing")
+    } else if entryFinished {
+        fail("FAIL: busy — enterRemoteMode failed with \(String(describing: entryError)) instead of FujiPTPError.busy")
+    } else {
+        fail("FAIL: busy — enterRemoteMode still blocked \(entryMs) ms after the call (queued on ioLock instead of refusing)")
+    }
+    // Cancel and time the unwind.
+    let tCancel = Date()
+    flag.set()
+    while Date().timeIntervalSince(tCancel) < 2.0 {
+        dlLock.lock(); let d = dlDone; dlLock.unlock()
+        if d { break }
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+    dlLock.lock(); let dlFinished = dlDone; dlLock.unlock()
+    let cancelMs = Int(Date().timeIntervalSince(tCancel) * 1000)
+    if dlFinished, case FujiPTPError.cancelled? = dlError {
+        print("PASS: cancel — download unwound \(cancelMs) ms after the flag with FujiPTPError.cancelled")
+    } else if dlFinished, dlBytes >= 0 {
+        fail("FAIL: cancel — download kept going and returned \(dlBytes) B (\(cancelMs) ms)")
+    } else if dlFinished {
+        fail("FAIL: cancel — download ended with \(String(describing: dlError)) instead of FujiPTPError.cancelled")
+    } else {
+        fail("FAIL: cancel — download kept going \(cancelMs) ms after the flag")
+    }
+    // Let a RED library finish its blocked calls before touching the session.
+    while true {
+        dlLock.lock(); let d1 = dlDone; dlLock.unlock()
+        entryLock.lock(); let d2 = entryDone; entryLock.unlock()
+        if d1 && d2 { break }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+    if session.transferActive {
+        fail("FAIL: cancel — transferActive still true after the pull ended")
+    } else {
+        print("PASS: cancel — transferActive cleared after the pull")
+    }
+    if session.streamDesynced {
+        fail("FAIL: cancel — stream marked desynced after a cooperative cancel (socket abort leaked in)")
+    } else if let r = try? session.transact(0x1015, params: [0xD001], readTimeout: 2), r.ok, let d = r.data, d.count == 2 {
+        print("PASS: cancel — stream still in sync after the cancelled pull (getProp ok)")
+    } else {
+        fail("FAIL: cancel — first transact after the cancelled pull did not answer cleanly")
+    }
+    if !reconnect() { exit(1) }   // a RED enterRemoteMode may have moved the mock into liveview
+} else {
+    fail("FAIL: cancel — could not set scenario 13")
+}
 _ = setScenario(0)
 
 // Mock state probe — the mock's sequence-gate verdict must reach this

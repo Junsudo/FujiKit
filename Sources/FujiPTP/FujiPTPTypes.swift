@@ -47,6 +47,12 @@ public enum FujiPTPError: LocalizedError {
     case noCamera
     case timeout(String)
     case ptpFailed(UInt16)
+    /// The caller's `shouldContinue` said stop: the transfer unwound between
+    /// chunks with the stream still in sync. Not a camera failure.
+    case cancelled
+    /// The command channel is held by an object transfer and the requested
+    /// operation (liveview entry) refuses to queue behind it.
+    case busy(String)
 
     public var errorDescription: String? {
         switch self {
@@ -56,6 +62,8 @@ public enum FujiPTPError: LocalizedError {
                  + "to USB CARD READER."
         case .timeout(let what): return "Timed out: \(what)"
         case .ptpFailed(let code): return String(format: "Camera refused the command (0x%04X)", code)
+        case .cancelled: return "Cancelled"
+        case .busy(let what): return "Camera channel busy: \(what)"
         }
     }
 }
