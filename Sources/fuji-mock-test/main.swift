@@ -452,6 +452,28 @@ if setScenario(8) {
 }
 _ = setScenario(0)
 
+// ====== Object transfer scenarios (CP-T1) ======
+// Scenario 11 'small-object': the mock serves a 3 MiB object for any handle
+// through 0x1008 (ObjectInfo with compressed_size) and 0x101B (1 MiB chunks).
+// downloadObject must return exactly that many bytes. Other transfer
+// scenarios (9 hang, 10 peer-close, 12 late-data-only, 13 slow-chunks) are
+// exercised by the CP-T2..T5 checks.
+if setScenario(11) {
+    do {
+        let data = try session.downloadObject(0x37)
+        if data.count == 3 * 1024 * 1024 {
+            print("PASS: small-object — downloadObject returned \(data.count) B")
+        } else {
+            fail("FAIL: small-object — got \(data.count) B, expected 3145728")
+        }
+    } catch {
+        fail("FAIL: small-object — \(error)")
+    }
+} else {
+    fail("FAIL: small-object — could not set scenario 11")
+}
+_ = setScenario(0)
+
 // ====== Extended wire tests ======
 
 // Bulb multi-step sequence. Verifies the 5-step libgphoto2 protocol:

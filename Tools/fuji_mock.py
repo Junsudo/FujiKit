@@ -30,6 +30,11 @@ import time
 import sys
 import json
 
+# The harness redirects stdout to a file and kills the mock at the end; with
+# block buffering the tail of the log (the STATE SUMMARY, the CloseSession
+# verdict) was lost. Line-buffer so every line lands as it is printed.
+sys.stdout.reconfigure(line_buffering=True)
+
 CMD_PORT = 55740
 EVT_PORT = 55741
 VID_PORT = 55742
@@ -145,6 +150,22 @@ STATE = {
     #   5 af-ok   — D209 AFStatus answers 1, 1, then 0 (focus acquired)
     #   6 af-fail — D209 AFStatus answers 3 (focus failed)
     "d208": 0,                   # last D208 value written; echoed on read-back
+    # Object transfer (CP-T1). 0x1008 answers a PTP ObjectInfo whose
+    # compressed_size is object_size; 0x101B serves deterministic bytes in
+    # up-to-1 MiB chunks. Scenarios:
+    #   9  hang        — chunk index >= 3 is never answered (socket stays open, mock keeps reading)
+    #   10 peer-close  — after chunk index 3 the mock closes the command socket (no goodbye)
+    #   11 small-object— plain 3 MiB object
+    #   12 late-data-only — 0x9050 is not answered; the NEXT command is preceded by a DATA
+    #                    container for the old txid and no RESPONSE ever comes
+    #   13 slow-chunks — 30 MiB object, 300 ms before every chunk
+    "object_size": 3 * 1024 * 1024,
+    "hang_at_chunk": None,
+    "peer_close_at_chunk": None,
+    "chunk_delay": 0.0,
+    "late_data_pending": None,   # (txid, code) whose DATA is emitted before the next command
+    "late_data_ops": set(),      # opcodes withheld under scenario 12
+    "close_socket": False,
     # Open-capture tracking (LV-01): one 0x101C may be live at a time; the
     # bootstrap must close its own with 0x1018 before DF01=20, and the
     # gallery probe 0x9054 must never run while a capture is open.
@@ -154,6 +175,24 @@ STATE = {
     "d212_queue": [[(0xDF00, 6)]],
     "d209_queue": [],            # scripted D209 answers, default value when empty
 }
+
+def _object_info(handle):
+    """Minimal PTP ObjectInfo: StorageID, ObjectFormat 0x3801 (EXIF/JPEG),
+    ProtectionStatus, ObjectCompressedSize, ThumbFormat/Size/Width/Height,
+    ImageWidth/Height/BitDepth, Parent, Association, SeqNo, then a filename
+    PTP string. compressed_size sits at offset 8 as the app expects."""
+    body = struct.pack("<IHHIHIIIIIIIHII", 0x10000001, 0x3801, 0, STATE["object_size"],
+                       0x3808, 16420, 640, 480, 11648, 8736, 24, 0, 0, 0, handle)
+    name = f"DSCF{handle:04d}.JPG"
+    body += struct.pack("<B", len(name) + 1) + name.encode("utf-16le") + b"\x00\x00"
+    body += b"\x00" * 3  # empty capture/modification date strings + keywords
+    return body
+
+def _object_chunk(offset, size):
+    total = STATE["object_size"]
+    n = max(0, min(size, total - offset))
+    # deterministic pattern so the client can verify bytes if it wants
+    return bytes(((offset + i) * 7 + 3) & 0xFF for i in range(n))
 
 def _push_event(code, p1=0, p2=0, txid=0):
     """Fuji event container on 55741 (malc0mn FujiEventPacket): u32 len |
@@ -233,7 +272,20 @@ def handle_cmd(sock):
         print(f"[{now()}] cmd: recv {typ_name} {name} tx={txid} params={params} bytes={hexdump(rest)}")
 
         if typ == 1:  # command
+            late = STATE["late_data_pending"]
+            if late is not None and late[0] != txid:
+                # Scenario 12: the withheld answer arrives late as DATA only —
+                # exactly what the GFX100RF did for 0x9054 on 2026-09-10.
+                _send_container(sock, 2, late[1], late[0], data=b"\x01\x00\x00\x00")
+                STATE["late_data_pending"] = None
+                _record_op(f"LATE_DATA_ONLY(tx={late[0]})")
+                print(f"[{now()}] cmd:   → late DATA-only container for tx={late[0]} (no response will follow)")
             _reply_to(sock, code, txid, params, sock_hint=sock)
+            if STATE["close_socket"]:
+                STATE["close_socket"] = False
+                print(f"[{now()}] cmd: scenario peer-close — closing the command socket mid-transfer")
+                _print_state_summary()
+                return
 
 def _recv_exact(sock, n):
     buf = b""
@@ -287,6 +339,42 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         _send_container(sock, 2, code, txid, data=payload)
         _send_container(sock, 3, 0x2001, txid)
         print(f"[{now()}] cmd:   → mock DeviceInfo {len(payload)} B + OK")
+    elif code in STATE["late_data_ops"]:
+        _record_op(f"WITHHELD_0x{code:04X}")
+        STATE["late_data_pending"] = (txid, code)
+        print(f"[{now()}] cmd:   → withholding the answer to 0x{code:04X} tx={txid} (scenario 12)")
+    elif code == 0x1008:  # GetObjectInfo
+        handle = params[0] if params else 0
+        _record_op(f"GetObjectInfo(0x{handle:08X})")
+        payload = _object_info(handle)
+        _send_container(sock, 2, code, txid, data=payload)
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → ObjectInfo {len(payload)} B (size {STATE['object_size']}) + OK")
+    elif code == 0x101B:  # GetPartialObject(handle, offset, size)
+        handle, offset, size = (params + [0, 0, 0])[:3]
+        index = offset // (1024 * 1024)
+        _record_op(f"GetPartialObject(0x{offset:X})")
+        if STATE["hang_at_chunk"] is not None and index >= STATE["hang_at_chunk"]:
+            _record_op("HANG_AT_CHUNK")
+            print(f"[{now()}] cmd:   → chunk {index} NOT answered (scenario hang) — socket stays open")
+            return
+        if STATE["chunk_delay"]:
+            time.sleep(STATE["chunk_delay"])
+        payload = _object_chunk(offset, size)
+        _send_container(sock, 2, code, txid, data=payload)
+        _send_container(sock, 3, 0x2001, txid, params=struct.pack("<I", len(payload)))
+        print(f"[{now()}] cmd:   → chunk {index} {len(payload)} B + OK")
+        if STATE["peer_close_at_chunk"] is not None and index >= STATE["peer_close_at_chunk"]:
+            STATE["close_socket"] = True
+    elif code == 0x1003:  # CloseSession — PTP defines NO parameters
+        _record_op("CloseSession")
+        if params:
+            STATE["gate_violations"].append(f"CloseSession sent with parameters {params} (camera answers 0x2006)")
+            _send_container(sock, 3, 0x2006, txid)
+            print(f"[{now()}] cmd:   → CloseSession REFUSED 0x2006 (parameters present)")
+        else:
+            _send_container(sock, 3, 0x2001, txid)
+            print(f"[{now()}] cmd:   → CloseSession OK")
     elif code == 0x9FFE:  # SetMockScenario — test-only
         sc = params[0] if params else 0
         STATE["scenario"] = sc
@@ -298,6 +386,12 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         # 8 card-56:    next D212 poll reports D222=56 and D620 reads 56
         STATE["d212_queue"] = {7: [[(0xD222, 0)]], 8: [[(0xD222, 56)]]}.get(sc, [])
         STATE["d620"] = {7: 0, 8: 56}.get(sc)
+        STATE["object_size"] = 30 * 1024 * 1024 if sc == 13 else 3 * 1024 * 1024
+        STATE["hang_at_chunk"] = 3 if sc == 9 else None
+        STATE["peer_close_at_chunk"] = 3 if sc == 10 else None
+        STATE["chunk_delay"] = 0.3 if sc == 13 else 0.0
+        STATE["late_data_pending"] = None
+        STATE["late_data_ops"] = {0x9050} if sc == 12 else set()
         _record_op(f"SCENARIO={sc}")
         _send_container(sock, 3, 0x2001, txid)
         print(f"[{now()}] cmd:   → scenario {sc} set + OK")
@@ -363,6 +457,17 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
         _send_container(sock, 2, code, txid, data=payload)
         _send_container(sock, 3, 0x2001, txid)
         print(f"[{now()}] cmd:   → mock state {len(payload)} B ({len(STATE['gate_violations'])} violations) + OK")
+    elif code == 0x9055:  # GetExtensionThumb — sentinel probe answers the newest thumb
+        _record_op(f"GetExtThumb(0x{params[0]:08X})" if params else "GetExtThumb")
+        if STATE["open_capture_txid"] is not None:
+            STATE["gate_violations"].append(
+                f"gallery: 0x9055 sent while open capture tx={STATE['open_capture_txid']} is still live")
+        if params and params[0] == 0x10000001:
+            _check_gallery_reentry_ritual()
+        payload = b"\xff\xd8" + b"\x00" * 100 + b"\xff\xd9"
+        _send_container(sock, 2, code, txid, data=payload)
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → sentinel thumb {len(payload)} B + OK")
     elif code == 0x9022:  # GetCapturePreview
         _record_op("GetCapturePreview")
         sc = STATE["scenario"]
