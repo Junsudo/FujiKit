@@ -833,6 +833,21 @@ final class Session: ObservableObject {
                                 }
                                 let oldVal = self.settings[code]
                                 self.settings[code] = newVal
+                                if let p = self.pendingWrites[code] {
+                                    let nowT = Date().timeIntervalSinceReferenceDate
+                                    switch WritePolicy.classify(event: code, value: newVal, pending: p, now: nowT) {
+                                    case .reverted(let v):
+                                        self.pendingWrites.removeValue(forKey: code)
+                                        self.unverifiedWrites.removeValue(forKey: code)
+                                        self.append(String(format: "setting → 0x%04X REVERTED by camera: wrote %lld, body restored %lld", code, p.value, v))
+                                        self.recordWriteOutcome(code, .reverted(v))
+                                    case .confirmed:
+                                        self.pendingWrites.removeValue(forKey: code)
+                                        self.unverifiedWrites.removeValue(forKey: code)
+                                    case .unrelated:
+                                        if nowT - p.at > 1.5 { self.pendingWrites.removeValue(forKey: code) }
+                                    }
+                                }
                                 if self.seenEventCodes.insert(code).inserted {
                                     // First sighting of this code — full raw dump.
                                     self.append(String(format: "event NEW 0x%04X = %d (0x%08X)", code, Int32(bitPattern: value), value))
@@ -1197,6 +1212,22 @@ final class Session: ObservableObject {
     /// Undo stack — last N writes, so a bad tap can be reverted.
     struct WriteRecord { let code: UInt16; let previous: Int64?; let dataType: UInt16 }
     private var writeUndoStack: [WriteRecord] = []
+    /// How the last property write ended — the liveview banner reads this.
+    enum WriteOutcome: Equatable {
+        case confirmed(Int64), unverified(Int64), mismatch(Int64?), reverted(Int64)
+        case refused(String), failed(String), busy
+    }
+    @Published private(set) var lastWriteOutcome: (code: UInt16, outcome: WriteOutcome, at: Date)?
+    /// Writes the camera answered with an empty read-back: the value we sent,
+    /// shown as a "?" badge on the tile (the tile keeps its last known value)
+    /// until an event or 0x902B settles it.
+    @Published private(set) var unverifiedWrites: [UInt16: Int64] = [:]
+    /// Writes still inside the 1.5 s window in which the body may restore
+    /// its own value; the event handler classifies incoming values against it.
+    private var pendingWrites: [UInt16: PendingWrite] = [:]
+    private func recordWriteOutcome(_ code: UInt16, _ outcome: WriteOutcome) {
+        lastWriteOutcome = (code, outcome, Date())
+    }
     private static let undoDepth = 32
 
     /// Runs `body` after any queued BLE work finishes.
@@ -1744,14 +1775,14 @@ final class Session: ObservableObject {
         // abnormal state before them. Shutter has a working path (0xD240
         // and the 0x902C stepper); sharpness has none. Sending these only
         // produces user-visible failures.
-        if code == 0x500D {
-            append("write REFUSED locally: 0x500D has never accepted a write on this body (21/21 → 0x201C). Use the SHUT tile's stepper, which drives 0x902C.")
-            return
-        }
-        if code == 0x5015 {
-            append("write REFUSED locally: 0x5015 Sharpness has never accepted a write on this body (19/19 → 0x201C).")
-            return
-        }
+                if code == 0x500D || code == 0x5015 {
+                    // Measured across every session: SetProp(0x500D) refused
+                    // 21/21 and SetProp(0x5015) 19/19 with 0x201C. Skip the
+                    // entry instead of aborting the whole recipe.
+                    self.append(String(format: "recipe: skip 0x%04X — this body refuses direct writes (%@)", code,
+                                       code == 0x500D ? "use the SHUT stepper" : "sharpness has no wireless path"))
+                    continue
+                }
         if Self.wirelessUnwritable.contains(code) {
                     self.append(String(format: "recipe: skip 0x%04X (wireless-unwritable)", code))
                     continue
@@ -2150,59 +2181,43 @@ final class Session: ObservableObject {
         return values
     }
 
-    func writeSetting(_ code: UInt16, value: Int64, dataType: UInt16) {
-        guard case .ready = phase, !isBusy else { return }
-        if Self.wirelessUnwritable.contains(code) {
-            append(String(format: "write REFUSED: 0x%04X is wireless-unwritable on GFX100RF (needs USB RAWCONV D185 profile). Change on the body.", code))
+    func writeSetting(_ code: UInt16, value requested: Int64, dataType: UInt16) {
+        let name = fujiPropertyNames[code].map { $0 } ?? String(format: "0x%04X", code)
+        guard case .ready = phase, !isBusy else {
+            append("setting → \(name): busy — try again when the current action finishes")
+            recordWriteOutcome(code, .busy)
             return
+        }
+        // Preflight is pure (WritePolicy, unit-tested): refuse what can never
+        // land, snap scalars onto the camera's enum, flag unadvertised
+        // properties. An unadvertised property is still sent — it is not
+        // proven dead — but nothing is painted until the camera confirms.
+        var value = requested
+        let capabilitiesLoaded = !advertised.isEmpty
+        switch WritePolicy.preflight(code: code, value: value, legal: legalValues(for: code),
+                                     advertised: capabilitiesLoaded ? (advertised[code] != nil) : nil) {
+        case .refused(let why):
+            append("setting → \(name) = \(value) refused: \(why)")
+            recordWriteOutcome(code, .refused(why))
+            return
+        case .snap(let nearest):
+            append("setting → \(name): \(value) is not offered — snapping to nearest \(nearest)")
+            value = nearest
+        case .dropped:
+            append("setting → \(name): the camera does not currently advertise this property — sending anyway; the tile changes only if the camera keeps it")
+        case .send:
+            break
         }
         // Camera-side write constraint: 0xD320 highlight tone and 0xD321
         // shadow tone are only writable when DR priority (0xD02E) is 0.
-        // Auto-drop DR-Pri to 0 first if needed to avoid 0x201C. Documented
-        // in workflow find-advanced-fuji-features / gphoto measurement.
+        // Said out loud now; the nested write leaves its own undo record.
         if (code == 0xD320 || code == 0xD321),
            let cur = settings[0xD02E], cur != 0 {
-            append("write GATE: 0xD02E DR-Priority = \(cur) → forcing to 0 (constraint on 0xD320/0xD321)")
+            append("setting → \(name) needs DR PRI off — writing DR PRI = Off first (undo restores it)")
             writeSetting(0xD02E, value: 0, dataType: 4)
         }
-        let name = fujiPropertyNames[code].map { $0 } ?? String(format: "0x%04X", code)
-        // The camera's own enum decides. An off-enum value is ACKed and
-        // dropped — that is what made an aperture write of f/6.4 "revert":
-        // this body advertised only 350/530/710/1000/1100/1600/65535 and
-        // 640 was never one of them.
-        var value = value
-        let legal = legalValues(for: code)
-        if !legal.isEmpty, !legal.contains(value) {
-            // Snap ONLY for scalar/ordinal properties where "nearest" is
-            // meaningful (aperture, EV, Kelvin, tone). For a named enum —
-            // WB 2/4/0x8001…, film sim, quality — the values are labels,
-            // not a number line, so the nearest integer is nonsense
-            // (0x8000 is not "close to" 6). An off-enum named value is
-            // refused outright instead.
-            let isScalar: Bool
-            switch FujiPropertyValues.presentation(for: code) {
-            case .named: isScalar = false
-            default: isScalar = true
-            }
-            if isScalar, let nearest = legal.min(by: { abs($0 - value) < abs($1 - value) }) {
-                append("setting → \(name): \(value) is not offered — snapping to nearest \(nearest)")
-                value = nearest
-            } else {
-                append("setting → \(name): \(value) is not in the camera's list \(legal) — refused (a named-enum value cannot be snapped)")
-                return
-            }
-        }
-        if advertised.isEmpty == false, advertised[code] == nil {
-            append("setting → \(name): the camera does not currently advertise this property; the write will be accepted and dropped")
-        }
-        let old = settings[code]
-        settings[code] = value
-        append("setting → \(name) = \(value)")
-        // Track the change for undo — capped at undoDepth entries.
-        writeUndoStack.append(WriteRecord(code: code, previous: old, dataType: dataType))
-        if writeUndoStack.count > Self.undoDepth {
-            writeUndoStack.removeFirst(writeUndoStack.count - Self.undoDepth)
-        }
+        append("setting → \(name) = \(value) (sent)")
+        let previous = settings[code]
         Task {
             let result: (ok: Bool, readBack: Int64?, err: String?) =
                 await Task.detached { [weak self] () -> (Bool, Int64?, String?) in
@@ -2219,34 +2234,49 @@ final class Session: ObservableObject {
                         }
                     }
                 }.value
+            let now = Date().timeIntervalSinceReferenceDate
             if let err = result.err, err != "empty" {
                 // 0x2019 DeviceBusy on Fuji = user's on-body menu/quick-menu
                 // is open. libfuji jank.c:49-50 documents this. Back off,
                 // don't retry — the write will just be dropped again.
                 if err.contains("2019") {
                     append("setting → \(name) DeviceBusy — camera menu is open, close it and retry")
+                    recordWriteOutcome(code, .busy)
                 } else {
                     append("setting → \(name) failed: \(err)")
+                    recordWriteOutcome(code, .failed(err))
                 }
-            } else if !result.ok {
-                // GFX100RF returns an empty data phase for most vendor
-                // props (D01B/D01C/D023/D029/D030/D189/etc.) — we can't
-                // tell whether the write landed or was silently dropped.
-                // Treat as "unverified" rather than "MISMATCH revert" so
-                // the picker doesn't snap back on writes that DID work.
-                if result.err == "empty" {
-                    append("setting → \(name) UNVERIFIED: wrote \(value), camera returned empty on read-back (write may have landed)")
-                    appendDialHintIfRelevant(code)
-                    return   // keep the optimistic value
-                }
-                append("setting → \(name) MISMATCH: wrote \(value), read back \(result.readBack.map(String.init) ?? "?")")
-                appendDialHintIfRelevant(code)
-            } else {
-                append("setting → \(name) OK (verified read-back)")
                 return
             }
-            // Only real mismatch/failure paths revert the picker.
-            if let old { settings[code] = old } else { settings.removeValue(forKey: code) }
+            if result.err == "empty" {
+                // GFX100RF returns an empty data phase for most vendor props
+                // (D01B/D01C/D023/D029/D030/D189/…): the write may or may not
+                // have landed. The tile keeps its last known value and shows
+                // a "?" badge; an event carrying the value clears it.
+                append("setting → \(name) UNVERIFIED: wrote \(value), camera returned empty on read-back — tile keeps its last known value")
+                appendDialHintIfRelevant(code)
+                unverifiedWrites[code] = value
+                pendingWrites[code] = PendingWrite(code: code, value: value, at: now)
+                recordWriteOutcome(code, .unverified(value))
+                return
+            }
+            guard result.ok, let read = result.readBack else {
+                append("setting → \(name) MISMATCH: wrote \(value), read back \(result.readBack.map(String.init) ?? "?") — tile unchanged")
+                appendDialHintIfRelevant(code)
+                recordWriteOutcome(code, .mismatch(result.readBack))
+                return
+            }
+            // Confirmed by read-back: paint now, and watch the event stream
+            // for the body restoring its own value within 1.5 s.
+            settings[code] = read
+            unverifiedWrites.removeValue(forKey: code)
+            writeUndoStack.append(WriteRecord(code: code, previous: previous, dataType: dataType))
+            if writeUndoStack.count > Self.undoDepth {
+                writeUndoStack.removeFirst(writeUndoStack.count - Self.undoDepth)
+            }
+            pendingWrites[code] = PendingWrite(code: code, value: read, at: now)
+            append("setting → \(name) OK (verified read-back)")
+            recordWriteOutcome(code, .confirmed(read))
         }
     }
 

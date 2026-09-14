@@ -1168,6 +1168,35 @@ check("camera enum sorted through display order", FujiPropertyValues.sortedForDi
 check("unknown values keep position at the end", FujiPropertyValues.sortedForDisplay(code: 0xD01B, values: [99, 3, 7]), [7, 3, 99])
 check("no display order for a scalar prop", FujiPropertyValues.displayOrder(for: 0xD017) == nil, true)
 
+
+// ====== Write preflight and revert detection (CS-02) ======
+// writeSetting used to paint settings[code] before the wire and never
+// un-paint a dropped, refused, unverified or camera-reverted write. The
+// decision now lives in WritePolicy, pure and testable.
+check("preflight: wireless-unwritable refused",
+      WritePolicy.preflight(code: 0xD01C, value: 8192, legal: [], advertised: true) == .refused("wireless-unwritable"), true)
+check("preflight: named value off the camera enum refused",
+      { if case .refused = WritePolicy.preflight(code: 0xD001, value: 99, legal: [1, 2, 3], advertised: true) { return true } else { return false } }(), true)
+check("preflight: scalar off-enum snaps to nearest",
+      WritePolicy.preflight(code: 0x5007, value: 640, legal: [530, 710], advertised: true), .snap(710))
+check("preflight: unadvertised is sent but flagged dropped",
+      WritePolicy.preflight(code: 0xD032, value: 10, legal: [], advertised: false), .dropped)
+check("preflight: advertised legal value sends",
+      WritePolicy.preflight(code: 0xD001, value: 2, legal: [1, 2, 3], advertised: true), .send)
+check("preflight: capabilities unknown sends",
+      WritePolicy.preflight(code: 0xD001, value: 2, legal: [], advertised: nil), .send)
+let pend = PendingWrite(code: 0xD018, value: 5, at: 0)
+check("event inside window with another value = reverted",
+      WritePolicy.classify(event: 0xD018, value: 1, pending: pend, now: 0.8), .reverted(1))
+check("event inside window with our value = confirmed",
+      WritePolicy.classify(event: 0xD018, value: 5, pending: pend, now: 0.8), .confirmed)
+check("event after the window = unrelated",
+      WritePolicy.classify(event: 0xD018, value: 1, pending: pend, now: 3.0), .unrelated)
+check("event for another code = unrelated",
+      WritePolicy.classify(event: 0xD001, value: 1, pending: pend, now: 0.5), .unrelated)
+check("no pending write = unrelated",
+      WritePolicy.classify(event: 0xD018, value: 1, pending: nil, now: 0.5), .unrelated)
+
 if failures == 0 {
     print("\n=== all unit tests PASSED ===")
     exit(0)
