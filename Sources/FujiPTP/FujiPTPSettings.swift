@@ -187,6 +187,23 @@ public extension FujiPTPClient {
 
     /// Interprets the leading bytes of a data phase as a little-endian integer.
     /// Sign is taken from the PTP data type: odd codes are signed, even unsigned.
+    /// One decoder for the event stream too: the 55741 blob carries every
+    /// value as a u32, and the property's declared width decides the sign.
+    /// Unknown width reads as UINT32, the same rule parse902B uses, so ISO
+    /// AUTO (0x80003200) is one value in both caches.
+    public static func decodeEventValue(_ raw: UInt32, dataType: UInt16?) -> Int64 {
+        let dt = dataType ?? 6
+        let bytes: Int
+        switch dt {
+        case 1, 2: bytes = 1
+        case 3, 4: bytes = 2
+        default: bytes = 4
+        }
+        var le = raw.littleEndian
+        let data = withUnsafeBytes(of: &le) { Data($0.prefix(bytes)) }
+        return decodeInt(data, dataType: dt)
+    }
+
     public static func decodeInt(_ data: Data, dataType: UInt16?) -> Int64 {
         let signed = (dataType ?? 0) % 2 == 1  // 1,3,5,7,9 = INT; 2,4,6,8,10 = UINT
         switch data.count {

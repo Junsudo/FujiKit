@@ -747,6 +747,7 @@ final class Session: ObservableObject {
         stopKeepalive()
         ptp.close(deadline: Date().addingTimeInterval(3), releaseOwnership: claimOwnership)
         Task { await self.ble.disconnect() }
+        resetCameraCaches()
         if phase != .idle { phase = .idle }
     }
 
@@ -780,6 +781,7 @@ final class Session: ObservableObject {
             }.value
             await self.ble.disconnect()
             self.append("disconnected — camera should be back in normal mode")
+            self.resetCameraCaches()
             if self.phase != .idle { self.phase = .idle }
             self.isClosingSession = false
         }
@@ -817,22 +819,22 @@ final class Session: ObservableObject {
                                 // read "+64 EV". Sign-extend using the width
                                 // the camera itself reported (0x902B), then
                                 // our SDK table, then the wire fallback.
+                                // One decoder shared with 0x902B parsing:
+                                // unknown width is UINT32, so ISO AUTO is the
+                                // same number in both caches.
                                 let width = self.dataTypes[code]
                                     ?? fujiSDKPropertyTypes[code]
                                     ?? FujiHelpers.wireDataTypeFallback[code]
-                                var newVal = Int64(Int32(bitPattern: value))
-                                switch width {
-                                case 3:   // INT16
-                                    newVal = Int64(Int16(bitPattern: UInt16(truncatingIfNeeded: value)))
-                                case 1:   // INT8
-                                    newVal = Int64(Int8(bitPattern: UInt8(truncatingIfNeeded: value)))
-                                case 2, 4:  // UINT8 / UINT16 — no sign, no widening
-                                    newVal = Int64(value & (width == 2 ? 0xFF : 0xFFFF))
-                                default:
-                                    break
-                                }
+                                let newVal = FujiPTPClient.decodeEventValue(value, dataType: width)
                                 let oldVal = self.settings[code]
                                 self.settings[code] = newVal
+                                if code == 0x500E, let old = oldVal, old != newVal {
+                                    // The exposure program decides whether the
+                                    // camera offers aperture or EV: re-read
+                                    // 0x902B so the tiles follow the dial.
+                                    self.append("exposure program changed \(old) → \(newVal) — refreshing capabilities")
+                                    self.refreshCapabilities()
+                                }
                                 if let p = self.pendingWrites[code] {
                                     let nowT = Date().timeIntervalSinceReferenceDate
                                     switch WritePolicy.classify(event: code, value: newVal, pending: p, now: nowT) {
@@ -1224,6 +1226,21 @@ final class Session: ObservableObject {
     private var pendingWrites: [UInt16: PendingWrite] = [:]
     private func recordWriteOutcome(_ code: UInt16, _ outcome: WriteOutcome) {
         lastWriteOutcome = (code, outcome, Date())
+    }
+    /// Everything learned from one camera session — the 0x902B model, value
+    /// and type caches, undo, pending and unverified writes, event
+    /// bookkeeping. Cleared on close/cancel and before a connect, so a
+    /// reconnect never inherits the previous session's tiles.
+    func resetCameraCaches() {
+        settings.removeAll()
+        allowedValues.removeAll()
+        dataTypes.removeAll()
+        advertised.removeAll()
+        seenEventCodes.removeAll()
+        writeUndoStack.removeAll()
+        unverifiedWrites.removeAll()
+        pendingWrites.removeAll()
+        lastWriteOutcome = nil
     }
     private static let undoDepth = 32
 
@@ -2491,6 +2508,7 @@ final class Session: ObservableObject {
     // MARK: - Sequence
 
     private func runConnect(clientName: String, opcode: [UInt8], mode: CameraMode) async {
+        resetCameraCaches()
         do {
             phase = .searchingBluetooth
             let candidates = try await ble.scan(timeout: 6)
@@ -3141,6 +3159,10 @@ final class Session: ObservableObject {
             var refused: [String] = []
             var mismatch: [String] = []
             for (code, name, dt, values) in probes {
+                guard case .ready = self.phase else {
+                    self.append("autotest: session closed — stopping")
+                    return
+                }
                 if Self.wirelessUnwritable.contains(code) {
                     refused.append("0x\(String(format: "%04X", code)) \(name)")
                     self.append("autotest: skip \(name) (wireless-unwritable set)")
@@ -3225,6 +3247,10 @@ final class Session: ObservableObject {
             //      response code tells us if the opcode is even accepted.
             self.append("autotest: shutter write-path probe")
             let d240 = self.settings[0xD240].map { UInt32(truncatingIfNeeded: $0) & 0x7FFF_FFFF }
+            guard case .ready = self.phase else {
+                self.append("autotest: session closed before the shutter probe — stopping")
+                return
+            }
             let probeResults: [String] = await Task.detached { [weak self] () -> [String] in
                 guard let self else { return ["session gone"] }
                 var out: [String] = []

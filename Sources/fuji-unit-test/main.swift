@@ -1220,6 +1220,18 @@ check("notice busy is actionable",
 check("notice text has no opcode",
       Notice.message(code: 0xD001, outcome: .confirmed(11)).range(of: "0x[0-9A-Fa-f]{4}", options: .regularExpression) == nil, true)
 
+
+// ====== One integer decoder for events and 0x902B (CS-04) ======
+// The event handler sign-extended every unknown-width value as Int32, so
+// ISO AUTO (0x80003200, UINT32) existed as -2147470848 in the event cache
+// and as 2147496448 in the 0x902B enum — never equal, never checkmarked.
+check("event UINT32 stays unsigned (ISO AUTO)", FujiPTPClient.decodeEventValue(0x80003200, dataType: 6), Int64(2147496448))
+check("event INT32 is signed", FujiPTPClient.decodeEventValue(0xFFFFFFFF, dataType: 5), Int64(-1))
+check("event INT16 sign-extends", FujiPTPClient.decodeEventValue(0xFFFF, dataType: 3), Int64(-1))
+check("event UINT16 stays unsigned", FujiPTPClient.decodeEventValue(0xFFFF, dataType: 4), Int64(65535))
+check("event INT8 sign-extends", FujiPTPClient.decodeEventValue(0xFF, dataType: 1), Int64(-1))
+check("event unknown width = UINT32 like parse902B", FujiPTPClient.decodeEventValue(0x80003200, dataType: nil), Int64(2147496448))
+
 if failures == 0 {
     print("\n=== all unit tests PASSED ===")
     exit(0)
