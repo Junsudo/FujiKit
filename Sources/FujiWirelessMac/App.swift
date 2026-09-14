@@ -4614,9 +4614,15 @@ struct PropTilePicker: View {
                     }
                 }
             }
-            .frame(minWidth: 160, maxHeight: 320)
+            .frame(maxHeight: 320)
         }
         .padding(.bottom, 6)
+        // Popover content MUST have a definite width. Without it NSPopover
+        // measured this view at 806 pt tall for any row count and centred
+        // the content in it (empty top, list cut off at the bottom) —
+        // reproduced in a harness: 806 pt → 391 pt (17 rows) / 155 pt (3
+        // rows) with this one frame. StepperPopover already does the same.
+        .frame(width: 240)
     }
 }
 
