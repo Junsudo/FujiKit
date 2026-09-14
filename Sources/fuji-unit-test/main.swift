@@ -1245,6 +1245,26 @@ check("no lab-notebook words in user copy", copyMatching("\\b(measured|ACK|opcod
 check("no invented camera modes in user copy", copyMatching("(M mode|program 1|program 4|mode dial)"), [])
 check("shots remaining is a plain grouped number", FujiPropertyValues.label(code: 0xD229, value: 1234) ?? "", "1,234")
 
+
+// ====== Toolbar layout (CS-06) ======
+// The overlay strip and the bottom bar were laid out in order of addition,
+// with a bare "OFF" for the RGB isolate cycler, two controls called SYNC,
+// a menu called MODE under a Mode picker, and a yellow TEST button next to
+// the shutter. The layout is data now, so these are checkable.
+let toolbarGroups = ToolbarLayout.groups
+let placed = toolbarGroups.flatMap { $0.items }
+check("toolbar has three named groups", toolbarGroups.count == 3 && toolbarGroups.allSatisfy { !$0.name.isEmpty }, true)
+check("every toolbar item placed exactly once", placed.count == LiveToolbarItem.allCases.count && Set(placed).count == placed.count, true)
+let toolbarLabels = LiveToolbarItem.allCases.map(ToolbarLayout.label)
+check("toolbar labels unique", Set(toolbarLabels).count, toolbarLabels.count)
+check("RGB isolate is named, not a bare OFF", ToolbarLayout.label(.rgbIsolate).hasPrefix("RGB"), true)
+check("auto-download toggle is not called SYNC", ToolbarLayout.label(.autoDownload).hasPrefix("SYNC"), false)
+check("no TEST button in the bottom bar", ToolbarLayout.bottomBar.contains(.test), false)
+check("more-menu is not called MODE", ToolbarLayout.label(.moreMenu) == "MODE", false)
+let bottomLabels = ToolbarLayout.bottomBar.map(ToolbarLayout.label)
+check("bottom bar labels unique", Set(bottomLabels).count, bottomLabels.count)
+check("no label shared between strip and bottom bar", Set(toolbarLabels).intersection(bottomLabels).isEmpty, true)
+
 if failures == 0 {
     print("\n=== all unit tests PASSED ===")
     exit(0)

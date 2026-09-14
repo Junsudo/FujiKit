@@ -5715,37 +5715,39 @@ struct LiveviewCanvas: View {
     }
 
     private var overlayToolbar: some View {
-        // Was a VStack overlaid on the video; now a horizontal row that
-        // sits below the video via toolbarStrip. Same buttons, same wiring.
+        // Built in ToolbarLayout order: view aids, then focus/exposure
+        // analysis, then settings and files, with a divider between groups.
         HStack(spacing: 4) {
-            OverlayToggle("FC", on: session.falseColor) {
-                session.falseColor.toggle()
-                session.append("overlay: false color → \(session.falseColor ? "on" : "off")")
+            ForEach(Array(ToolbarLayout.groups.enumerated()), id: \.offset) { gi, group in
+                if gi > 0 { Divider().frame(height: 18).overlay(Color.white.opacity(0.25)) }
+                ForEach(group.items, id: \.self) { item in toolbarControl(item) }
             }
-            OverlayToggle("PEAK", on: session.overlayPeaking) {
-                session.overlayPeaking.toggle()
-                session.append("overlay: focus peaking → \(session.overlayPeaking ? "on" : "off")")
+        }
+    }
+
+    private func capsuleLabel(_ text: String, active: Bool, width: CGFloat = 38) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .foregroundStyle(active ? Color.yellow : Color.white)
+            .frame(width: width, height: 22)
+            .background(Capsule().fill(Color.black.opacity(0.55)))
+    }
+
+    @ViewBuilder private func toolbarControl(_ item: LiveToolbarItem) -> some View {
+        let label = ToolbarLayout.label(item)
+        switch item {
+        case .zoomCrop:
+            OverlayToggle(label, on: session.zoom100) {
+                session.zoom100.toggle()
+                session.append("overlay: zoom → \(session.zoom100 ? "2.5× centre crop" : "fit")")
             }
-            OverlayToggle("ZEBRA", on: session.overlayZebra) {
-                session.overlayZebra.toggle()
-                session.append("overlay: zebra → \(session.overlayZebra ? "on" : "off")")
+            if session.zoom100 && (session.zoomPanX != 0 || session.zoomPanY != 0) {
+                Button(action: { session.resetZoomPan() }) {
+                    Text("⌖").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+                        .frame(width: 38, height: 22).background(Capsule().fill(Color.black.opacity(0.55)))
+                }.buttonStyle(.plain).help("Reset zoom pan to centre")
             }
-            OverlayToggle("GRID", on: session.overlayGrid) {
-                session.overlayGrid.toggle()
-                session.append("overlay: grid → \(session.overlayGrid ? "on" : "off")")
-            }
-            OverlayToggle("CTR", on: session.overlayCenter) {
-                session.overlayCenter.toggle()
-                session.append("overlay: center → \(session.overlayCenter ? "on" : "off")")
-            }
-            OverlayToggle("LVL", on: session.overlayLevel) {
-                session.overlayLevel.toggle()
-                session.append("overlay: level → \(session.overlayLevel ? "on" : "off") (tilt=\(session.tiltDegrees.map { String(format: "roll %.1f°, pitch %.1f°", $0.roll, $0.pitch) } ?? "not read yet"))")
-            }
-            OverlayToggle("HIST", on: session.overlayHist) {
-                session.overlayHist.toggle()
-                session.append("overlay: histogram → \(session.overlayHist ? "on" : "off")")
-            }
+        case .aspectGuide:
             Menu {
                 ForEach(AspectGuide.allCases, id: \.self) { g in
                     Button(g.label) {
@@ -5754,71 +5756,94 @@ struct LiveviewCanvas: View {
                     }
                 }
             } label: {
-                Text(session.aspectGuide.short)
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(session.aspectGuide == .off ? Color.white : Color.yellow)
-                    .frame(width: 38, height: 22)
-                    .background(Capsule().fill(Color.black.opacity(0.55)))
+                capsuleLabel(session.aspectGuide == .off ? label : session.aspectGuide.short, active: session.aspectGuide != .off)
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden)
-            OverlayToggle("2.5×", on: session.zoom100) {
-                session.zoom100.toggle()
-                session.append("overlay: zoom → \(session.zoom100 ? "2.5× centre crop" : "fit")")
+            .help("Aspect guide")
+        case .grid:
+            OverlayToggle(label, on: session.overlayGrid) {
+                session.overlayGrid.toggle()
+                session.append("overlay: grid → \(session.overlayGrid ? "on" : "off")")
             }
-            OverlayToggle("AFGRID", on: session.overlayAFGrid) {
+        case .center:
+            OverlayToggle(label, on: session.overlayCenter) {
+                session.overlayCenter.toggle()
+                session.append("overlay: center → \(session.overlayCenter ? "on" : "off")")
+            }
+        case .level:
+            OverlayToggle(label, on: session.overlayLevel) {
+                session.overlayLevel.toggle()
+                session.append("overlay: level → \(session.overlayLevel ? "on" : "off") (tilt=\(session.tiltDegrees.map { String(format: "roll %.1f°, pitch %.1f°", $0.roll, $0.pitch) } ?? "not read yet"))")
+            }
+        case .afGrid:
+            OverlayToggle(label, on: session.overlayAFGrid) {
                 session.overlayAFGrid.toggle()
                 session.append("overlay: AF grid → \(session.overlayAFGrid ? "on" : "off")")
             }
-            OverlayToggle("SHDZ", on: session.overlayShadowZebra) {
-                session.overlayShadowZebra.toggle()
-                session.append("overlay: shadow zebra → \(session.overlayShadowZebra ? "on" : "off")")
-            }
-            OverlayToggle("FREEZE", on: session.frozenFrame != nil) {
-                session.toggleFreeze()
-            }
-            OverlayToggle("ONION", on: session.overlayOnionSkin) {
+        case .afBoxSize:
+            Button {
+                let next = (session.afBoxSize % 5) + 1
+                session.afBoxSize = next
+                session.append("focus: AF box size → \(next)")
+            } label: {
+                capsuleLabel("\(label)\(session.afBoxSize)", active: false)
+            }.buttonStyle(.plain).help("AF box size (1 small … 5 large)")
+        case .freeze:
+            OverlayToggle(label, on: session.frozenFrame != nil) { session.toggleFreeze() }
+        case .onion:
+            OverlayToggle(label, on: session.overlayOnionSkin) {
                 session.overlayOnionSkin.toggle()
                 session.append("overlay: onion skin → \(session.overlayOnionSkin ? "on (needs FREEZE)" : "off")")
             }
-            if session.zoom100 && (session.zoomPanX != 0 || session.zoomPanY != 0) {
-                Button(action: { session.resetZoomPan() }) {
-                    Text("⌖")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 38, height: 22)
-                        .background(Capsule().fill(Color.black.opacity(0.55)))
-                }.buttonStyle(.plain).help("Reset zoom pan to centre")
+        case .peaking:
+            OverlayToggle(label, on: session.overlayPeaking) {
+                session.overlayPeaking.toggle()
+                session.append("overlay: focus peaking → \(session.overlayPeaking ? "on" : "off")")
             }
-            Button(action: { session.screenshotLiveview() }) {
-                Text("📸")
-                    .font(.system(size: 12))
-                    .frame(width: 38, height: 22)
-                    .background(Capsule().fill(Color.black.opacity(0.55)))
-            }.buttonStyle(.plain).help("Screenshot the current liveview frame → ~/Downloads")
-            OverlayToggle("VECT", on: session.overlayVectorscope) {
+        case .falseColor:
+            OverlayToggle(label, on: session.falseColor) {
+                session.falseColor.toggle()
+                session.append("overlay: false color → \(session.falseColor ? "on" : "off")")
+            }
+        case .zebra:
+            OverlayToggle(label, on: session.overlayZebra) {
+                session.overlayZebra.toggle()
+                session.append("overlay: zebra → \(session.overlayZebra ? "on" : "off")")
+            }
+        case .shadowZebra:
+            OverlayToggle(label, on: session.overlayShadowZebra) {
+                session.overlayShadowZebra.toggle()
+                session.append("overlay: shadow zebra → \(session.overlayShadowZebra ? "on" : "off")")
+            }
+        case .histogram:
+            OverlayToggle(label, on: session.overlayHist) {
+                session.overlayHist.toggle()
+                session.append("overlay: histogram → \(session.overlayHist ? "on" : "off")")
+            }
+        case .waveform:
+            OverlayToggle(label, on: session.overlayWaveform) {
+                session.overlayWaveform.toggle()
+                session.append("overlay: waveform → \(session.overlayWaveform ? "on" : "off")")
+            }
+        case .vectorscope:
+            OverlayToggle(label, on: session.overlayVectorscope) {
                 session.overlayVectorscope.toggle()
                 session.append("overlay: vectorscope → \(session.overlayVectorscope ? "on" : "off")")
             }
-            // R/G/B isolate cycler.
+        case .rgbIsolate:
             Button {
                 session.isolateChannel = (session.isolateChannel + 1) % 4
                 let name = ["off", "R only", "G only", "B only"][session.isolateChannel]
                 session.append("overlay: isolate channel → \(name)")
             } label: {
-                Text(["OFF","R","G","B"][session.isolateChannel])
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(session.isolateChannel == 0 ? Color.white : Color.yellow)
-                    .frame(width: 38, height: 22)
-                    .background(Capsule().fill(Color.black.opacity(0.55)))
-            }.buttonStyle(.plain).help("Isolate one RGB channel")
+                capsuleLabel(label + " " + ["OFF", "R", "G", "B"][session.isolateChannel], active: session.isolateChannel != 0, width: 56)
+            }.buttonStyle(.plain).help("Show one RGB channel only")
+        case .undo:
             Button(action: { session.undoLastWrite() }) {
-                Text("↶ UNDO")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .frame(width: 56, height: 22)
-                    .background(Capsule().fill(Color.black.opacity(0.55)))
+                capsuleLabel(label, active: false, width: 56)
             }.buttonStyle(.plain).help("Undo last property write (⌘Z)")
                 .keyboardShortcut("z", modifiers: [.command])
+        case .snapshot:
             Menu {
                 Button("Save current values") { session.saveSnapshot() }
                 Button(session.savedSnapshot == nil ? "No saved snapshot" : "Apply saved snapshot") {
@@ -5834,32 +5859,19 @@ struct LiveviewCanvas: View {
                     }
                 }
             } label: {
-                Text("SNAP")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(session.savedSnapshot == nil ? Color.white : Color.yellow)
-                    .frame(width: 38, height: 22)
-                    .background(Capsule().fill(Color.black.opacity(0.55)))
+                capsuleLabel(label, active: session.savedSnapshot != nil)
             }.menuStyle(.borderlessButton).menuIndicator(.hidden)
-            OverlayToggle("WFM", on: session.overlayWaveform) {
-                session.overlayWaveform.toggle()
-                session.append("overlay: waveform → \(session.overlayWaveform ? "on" : "off")")
-            }
-            OverlayToggle("SYNC↓", on: session.autoDownload) {
+            .help("Save, restore, export or import the current settings")
+        case .screenshot:
+            Button(action: { session.screenshotLiveview() }) {
+                Text(label).font(.system(size: 12))
+                    .frame(width: 38, height: 22).background(Capsule().fill(Color.black.opacity(0.55)))
+            }.buttonStyle(.plain).help("Screenshot the current liveview frame → ~/Downloads")
+        case .autoDownload:
+            OverlayToggle(label, on: session.autoDownload) {
                 session.autoDownload.toggle()
                 session.append("overlay: auto-download → \(session.autoDownload ? "on (after each shutter)" : "off")")
             }
-            // AF box size cycler 1..5.
-            Button {
-                let next = (session.afBoxSize % 5) + 1
-                session.afBoxSize = next
-                session.append("focus: AF box size → \(next)")
-            } label: {
-                Text("AF\(session.afBoxSize)")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 22)
-                    .background(Capsule().fill(Color.black.opacity(0.55)))
-            }.buttonStyle(.plain).help("AF box size (1 small … 5 large)")
         }
     }
 
@@ -6019,7 +6031,7 @@ struct LiveviewCanvas: View {
                     }
                 }
             } label: {
-                Text(session.intervalActive ? "INTVL •" : (session.selfTimerSeconds > 0 ? "\(session.selfTimerSeconds)s" : "MODE"))
+                Text(session.intervalActive ? "INTVL •" : (session.selfTimerSeconds > 0 ? "\(session.selfTimerSeconds)s" : ToolbarLayout.label(.moreMenu)))
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(session.intervalActive || session.selfTimerSeconds > 0 ? .yellow : .white)
                     .frame(width: 56, height: 32)
@@ -6037,18 +6049,8 @@ struct LiveviewCanvas: View {
                     .background(Capsule().fill(Color.black.opacity(0.55)))
             }.buttonStyle(.plain).help("Download every new SD-card object to ~/Downloads")
 
-            // Auto-tester front and centre — cycles every writable prop
-            // through 2-3 values and classifies confirmed / empty / mismatch
-            // in the log. Was buried in MODE ▸ Diagnostics where the user
-            // couldn't find it.
-            Button(action: { session.autoTestWrites() }) {
-                Text("TEST")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.yellow)
-                    .frame(width: 48, height: 32)
-                    .background(Capsule().fill(Color.black.opacity(0.55)))
-            }.buttonStyle(.plain)
-                .help("Auto-test which property writes the camera actually honours")
+            // The auto-tester stays in MORE ▸ Diagnostics: it rewrites the
+            // user's exposure and does not belong next to the shutter.
         }
     }
 }
