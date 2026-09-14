@@ -23,6 +23,7 @@ Then point FujiWirelessMac at 127.0.0.1:
 The server prints every packet it receives with a decoded header so we
 can eyeball what the app is doing on the wire.
 """
+import os
 import socket
 import struct
 import threading
@@ -35,7 +36,9 @@ import json
 # verdict) was lost. Line-buffer so every line lands as it is printed.
 sys.stdout.reconfigure(line_buffering=True)
 
-CMD_PORT = 55740
+# FUJI_MOCK_CMD_PORT lets Tools/ptpip_proxy_record.py sit on 55740 in front
+# of the mock so a full fuji-mock-test session can be recorded to pcap.
+CMD_PORT = int(os.environ.get("FUJI_MOCK_CMD_PORT", "55740"))
 EVT_PORT = 55741
 VID_PORT = 55742
 
