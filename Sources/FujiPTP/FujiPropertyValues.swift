@@ -581,7 +581,9 @@ public enum FujiPropertyValues {
             // 20 %") were wrong; bands fit.
             return batteryCapacity[value] ?? "raw \(value)"
         case .shotsRemaining:
-            return String(format: "%d shots", value)
+            // The HUD pill already says SHOTS; the value is just the count.
+            let f = NumberFormatter(); f.numberStyle = .decimal; f.groupingSeparator = ","; f.usesGroupingSeparator = true
+            return f.string(from: NSNumber(value: value)) ?? "\(value)"
         case .secondsRemaining:
             let s = Int(value)
             if s < 60 { return "\(s)s" }

@@ -2140,9 +2140,9 @@ final class Session: ObservableObject {
     var exposureProgramNote: String? {
         guard let mode = settings[0x500E] else { return nil }
         switch mode {
-        case 1: return "Exposure program 1: the camera is offering APERTURE (0x5007). EV compensation is not on offer in this program."
-        case 4: return "Exposure program 4: the camera is metering aperture itself and offering EV COMPENSATION (0x5010) instead. Aperture writes will be accepted and discarded until the program changes."
-        default: return "Exposure program \(mode) — not one of the two this body has been seen in (1 or 4)."
+        case 1: return UserCopy.noteExposureAperture
+        case 4: return UserCopy.noteExposureEV
+        default: return UserCopy.noteExposureUnknown + " (\(mode))"
         }
     }
 
@@ -3965,8 +3965,8 @@ final class Session: ObservableObject {
     /// camera does not currently advertise is ACKed and dropped, and a
     /// value outside a property's own enum is dropped too.
     static let xappPropNote: [UInt16: String] = [
-        0x5015: "Refused outright (0x201C) on every value tried, even ones inside the SDK's documented range",
-        0xD01B: "Camera-side liveview zoom is not offered; the app's own 2.5× crop is the substitute",
+        0x5015: UserCopy.noteSharpnessRefused,
+        0xD01B: UserCopy.noteLiveviewZoom,
     ]
 
     /// The live capability verdict for a tile, derived from what the
@@ -3978,12 +3978,12 @@ final class Session: ObservableObject {
             // For the two exposure controls the camera swaps between, say
             // exactly why rather than the generic line.
             if code == 0x5007 || code == 0x5010, let why = exposureProgramNote {
-                return why + " (this is set on the body's exposure-mode dial, not over wireless)"
+                return why + UserCopy.noteExposureProgramSuffix
             }
-            return "Not in the camera's current control set (0x902B) — writes are accepted and dropped. It can appear when the camera's state changes; use Refresh capabilities."
+            return UserCopy.noteNotOffered
         }
-        if rec.getSet != 1 { return "The camera reports this as read-only right now." }
-        if rec.allowed.count == 1 { return "The camera offers exactly one value right now, so there is nothing to change." }
+        if rec.getSet != 1 { return UserCopy.noteReadOnly }
+        if rec.allowed.count == 1 { return UserCopy.noteSingleValue }
         return nil
     }
 
@@ -4510,7 +4510,7 @@ struct PropTile: View {
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(Color.orange)
                         .padding(3)
-                        .help("Sent, but the camera did not confirm it")
+                        .help(UserCopy.helpUnverifiedBadge)
                 }
             }
             .opacity(dimmed ? 0.45 : 1.0)
@@ -4524,8 +4524,8 @@ struct PropTile: View {
                 // popover is a stepper driving the 0x902C opcode instead
                 // of a ladder that would 0x201C on every tap.
                 StepperPopover(
-                    title: "SHUTTER — step control (0x902C)",
-                    note: "Absolute 0x500D writes are refused by this body over wireless; stepping is the live path and is confirmed working — measured 1/6 s down to 1/625 s in one run. The \"A\" suffix just means the metered value carries the auto flag; steps still land.",
+                    title: UserCopy.shutterStepTitle,
+                    note: UserCopy.shutterStepNote,
                     downLabel: "▼ slower", upLabel: "▲ faster",
                     onStep: { session.shutterStep(faster: $0) })
             } else if code == 0x5007 {
@@ -4534,8 +4534,8 @@ struct PropTile: View {
                 // ring value ~1 s later). Offer the step opcode as well —
                 // same family as the shutter stepper that works.
                 StepperPopover(
-                    title: "APERTURE (0x902D step + direct)",
-                    note: "Aperture is controllable only when the camera is offering 0x5007 — that is exposure program 1. In program 4 the camera meters aperture itself (it does not list the property), so both direct writes and steps are accepted and then overridden. Program is set on the body's mode dial, not over wireless.",
+                    title: UserCopy.apertureStepTitle,
+                    note: UserCopy.apertureStepNote,
                     downLabel: "▼ wider", upLabel: "▲ smaller",
                     onStep: { session.apertureStep(smaller: $0) },
                     ladder: (allowed: allowed, code: code, current: current, dataType: dataType,
@@ -4547,8 +4547,8 @@ struct PropTile: View {
                 // EV: property writes ACK then revert even with the dial at
                 // C (measured), so the stepper is the only candidate.
                 StepperPopover(
-                    title: "EXPOSURE COMP — step control (0x902E)",
-                    note: "Direct 0x5010 writes ACK and then the camera restores its own value about a second later, even with the EV dial at C. 0x902E StepExposureBias is Fujifilm's own opcode name for the relative path — the same family that moves the shutter.",
+                    title: UserCopy.evStepTitle,
+                    note: UserCopy.evStepNote,
                     downLabel: "▼ −1/3", upLabel: "▲ +1/3",
                     onStep: { session.evStep(up: $0) })
             } else {
@@ -5893,9 +5893,9 @@ struct LiveviewCanvas: View {
             let fine: Int16 = 30
 
             labelledButton("AE-L", active: session.aeLocked, width: 44) { session.toggleAELock() }
-                .help("AE lock — cameraaction 0x9000 / release 0x0002")
+                .help(UserCopy.helpAELock)
             labelledButton("AF-L", active: session.afLocked, width: 44) { session.toggleAFLock() }
-                .help("AF lock — cameraaction 0x9100 / release 0x0001")
+                .help(UserCopy.helpAFLock)
 
             Divider().frame(height: 26).overlay(Color.white.opacity(0.2))
 
@@ -5950,7 +5950,7 @@ struct LiveviewCanvas: View {
                     .font(.system(size: 8, weight: .bold, design: .monospaced))
                     .foregroundStyle(session.recordingMovie ? .red : .white.opacity(0.75))
             }
-            .help("Start / stop movie recording (⌘R) — 0x9020 / 0x9021")
+            .help(UserCopy.helpMovie)
 
             // Burst / self-timer / interval / HDR / recipe menus.
             Menu {
@@ -5986,7 +5986,7 @@ struct LiveviewCanvas: View {
                     Button("9 shots, step 30") { session.focusStack(count: 9, stepPerShot: 30) }
                     Button("15 shots, step 50") { session.focusStack(count: 15, stepPerShot: 50) }
                 }
-                Section("Bulb exposure (needs M mode)") {
+                Section(UserCopy.bulbSectionTitle) {
                     Button("Bulb 5 s") { session.bulb(seconds: 5) }
                     Button("Bulb 15 s") { session.bulb(seconds: 15) }
                     Button("Bulb 30 s") { session.bulb(seconds: 30) }

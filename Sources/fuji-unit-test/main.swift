@@ -132,7 +132,7 @@ check("Battery 8 = 20-40% band", FujiPropertyValues.label(code: 0xD242, value: 8
 check("Battery 10 = 60-80% band", FujiPropertyValues.label(code: 0xD242, value: 10) ?? "", "60–80%")
 check("Battery 12 = 100%", FujiPropertyValues.label(code: 0xD242, value: 12) ?? "", "100%")
 check("Battery 0xFF = DC", FujiPropertyValues.label(code: 0xD242, value: 0xFF) ?? "", "DC power")
-check("Shots 1889", FujiPropertyValues.label(code: 0xD229, value: 1889) ?? "", "1889 shots")
+check("Shots 1889", FujiPropertyValues.label(code: 0xD229, value: 1889) ?? "", "1,889")
 check("Movie 6609s", FujiPropertyValues.label(code: 0xD22A, value: 6609) ?? "", "110:09")
 
 // ====== encodeInt / decodeInt round-trips ======
@@ -1231,6 +1231,19 @@ check("event INT16 sign-extends", FujiPTPClient.decodeEventValue(0xFFFF, dataTyp
 check("event UINT16 stays unsigned", FujiPTPClient.decodeEventValue(0xFFFF, dataType: 4), Int64(65535))
 check("event INT8 sign-extends", FujiPTPClient.decodeEventValue(0xFF, dataType: 1), Int64(-1))
 check("event unknown width = UINT32 like parse902B", FujiPTPClient.decodeEventValue(0x80003200, dataType: nil), Int64(2147496448))
+
+
+// ====== User copy lint (CS-05) ======
+// Popover titles, notes and tooltips used to carry opcodes and measurement
+// anecdotes. Everything the liveview surface shows lives in UserCopy.all.
+func copyMatching(_ pattern: String) -> [String] {
+    UserCopy.all.filter { $0.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil }
+}
+check("user copy table is populated", UserCopy.all.count >= 15, true)
+check("no hex code in user copy", copyMatching("0x[0-9A-Fa-f]{4}"), [])
+check("no lab-notebook words in user copy", copyMatching("\\b(measured|ACK|opcode|cameraaction|SDK|property)\\b"), [])
+check("no invented camera modes in user copy", copyMatching("(M mode|program 1|program 4|mode dial)"), [])
+check("shots remaining is a plain grouped number", FujiPropertyValues.label(code: 0xD229, value: 1234) ?? "", "1,234")
 
 if failures == 0 {
     print("\n=== all unit tests PASSED ===")
