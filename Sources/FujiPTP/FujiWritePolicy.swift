@@ -60,3 +60,51 @@ public enum WritePolicy {
         return value == p.value ? .confirmed : .reverted(value)
     }
 }
+
+/// How a property write ended, as the UI reports it.
+public enum WriteOutcome: Equatable {
+    case confirmed(Int64), unverified(Int64), mismatch(Int64?), reverted(Int64)
+    case refused(String), failed(String), busy
+}
+
+public enum NoticeTone: Equatable { case ok, info, warn, error }
+
+/// Short, photographer-facing notice for a write outcome — shown as a
+/// banner on the liveview screen, which does not render the session log.
+public enum Notice {
+    public static func classify(_ outcome: WriteOutcome) -> NoticeTone {
+        switch outcome {
+        case .confirmed: return .ok
+        case .unverified, .busy: return .info
+        case .mismatch, .reverted, .refused: return .warn
+        case .failed: return .error
+        }
+    }
+
+    /// "FilmSimulation" → "Film Simulation"; unknown codes fall back to hex.
+    public static func humanName(_ code: UInt16) -> String {
+        guard let raw = fujiPropertyNames[code] ?? fujiSDKPropertyNames[code] else {
+            return String(format: "property 0x%04X", code)
+        }
+        var out = ""
+        for (i, ch) in raw.enumerated() {
+            if i > 0, ch.isUppercase, let prev = out.last, prev.isLowercase { out.append(" ") }
+            out.append(ch)
+        }
+        return out.replacingOccurrences(of: "_", with: " ")
+    }
+
+    public static func message(code: UInt16, outcome: WriteOutcome) -> String {
+        let name = humanName(code)
+        func label(_ v: Int64) -> String { FujiPropertyValues.label(code: code, value: v) ?? "\(v)" }
+        switch outcome {
+        case .confirmed(let v): return "\(name): \(label(v))"
+        case .unverified(let v): return "\(name): sent \(label(v)) — the camera did not confirm it"
+        case .mismatch(let r): return "\(name): the camera answered \(r.map(label) ?? "nothing") instead"
+        case .reverted(let v): return "\(name): camera kept \(label(v))"
+        case .refused(let why): return "\(name): refused — \(why)"
+        case .failed(let err): return "\(name): failed — \(err)"
+        case .busy: return "\(name): busy, try again in a moment"
+        }
+    }
+}

@@ -1212,11 +1212,8 @@ final class Session: ObservableObject {
     /// Undo stack — last N writes, so a bad tap can be reverted.
     struct WriteRecord { let code: UInt16; let previous: Int64?; let dataType: UInt16 }
     private var writeUndoStack: [WriteRecord] = []
-    /// How the last property write ended — the liveview banner reads this.
-    enum WriteOutcome: Equatable {
-        case confirmed(Int64), unverified(Int64), mismatch(Int64?), reverted(Int64)
-        case refused(String), failed(String), busy
-    }
+    /// How the last property write ended (FujiPTP.WriteOutcome) — the
+    /// liveview banner reads this.
     @Published private(set) var lastWriteOutcome: (code: UInt16, outcome: WriteOutcome, at: Date)?
     /// Writes the camera answered with an empty read-back: the value we sent,
     /// shown as a "?" badge on the tile (the tile keeps its last known value)
@@ -4479,6 +4476,17 @@ struct PropTile: View {
                 RoundedRectangle(cornerRadius: 6)
                     .stroke(Color.white.opacity(0.15), lineWidth: 1)
             )
+            .overlay(alignment: .topTrailing) {
+                // A write the camera answered with nothing: not painted,
+                // flagged until an event or 0x902B settles it.
+                if session.unverifiedWrites[code] != nil {
+                    Text("?")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Color.orange)
+                        .padding(3)
+                        .help("Sent, but the camera did not confirm it")
+                }
+            }
             .opacity(dimmed ? 0.45 : 1.0)
         }
         .buttonStyle(.plain)
@@ -4762,6 +4770,11 @@ struct RootView: View {
             Group {
                 if session.mode == .liveview, case .ready = session.phase {
                     controlColumn.padding(16)
+                        // The liveview screen hides the session log, so a
+                        // write's outcome shows up here for 3 s instead.
+                        .overlay(alignment: .top) {
+                            WriteNoticeBanner(session: session).padding(.top, 8)
+                        }
                 } else {
                     HSplitView {
                         controlColumn.frame(minWidth: 520).padding(16)
@@ -5452,6 +5465,42 @@ struct StatusHUD: View {
             return .white
         }
         return .white
+    }
+}
+
+/// Three-second banner for the last write outcome on the liveview screen.
+struct WriteNoticeBanner: View {
+    @ObservedObject var session: Session
+    @State private var shownAt: Date?
+
+    private func color(_ tone: NoticeTone) -> Color {
+        switch tone {
+        case .ok: return Color.green.opacity(0.85)
+        case .info: return Color.gray.opacity(0.85)
+        case .warn: return Color.orange.opacity(0.9)
+        case .error: return Color.red.opacity(0.9)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let o = session.lastWriteOutcome, shownAt == o.at {
+                Text(Notice.message(code: o.code, outcome: o.outcome))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(Capsule().fill(color(Notice.classify(o.outcome))))
+                    .transition(.opacity)
+            }
+        }
+        .onChange(of: session.lastWriteOutcome?.at) { at in
+            shownAt = at
+            guard let at else { return }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if shownAt == at { shownAt = nil }
+            }
+        }
     }
 }
 

@@ -1197,6 +1197,29 @@ check("event for another code = unrelated",
 check("no pending write = unrelated",
       WritePolicy.classify(event: 0xD018, value: 1, pending: nil, now: 0.5), .unrelated)
 
+
+// ====== Write outcome notices (CS-03) ======
+// The liveview screen hides the session log, so every write outcome needs
+// a banner with a tone and a sentence a photographer can act on.
+check("notice tone confirmed = ok", Notice.classify(.confirmed(11)), .ok)
+check("notice tone unverified = info", Notice.classify(.unverified(11)), .info)
+check("notice tone mismatch = warn", Notice.classify(.mismatch(3)), .warn)
+check("notice tone reverted = warn", Notice.classify(.reverted(1)), .warn)
+check("notice tone refused = warn", Notice.classify(.refused("x")), .warn)
+check("notice tone failed = error", Notice.classify(.failed("x")), .error)
+check("notice tone busy = info", Notice.classify(.busy), .info)
+check("notice confirmed names the label",
+      Notice.message(code: 0xD001, outcome: .confirmed(11)).contains("Classic Chrome"), true)
+check("notice reverted says the body restored its value",
+      Notice.message(code: 0xD018, outcome: .reverted(1)).contains("RAW") &&
+      Notice.message(code: 0xD018, outcome: .reverted(1)).lowercased().contains("camera kept"), true)
+check("notice refused carries the reason",
+      Notice.message(code: 0xD01C, outcome: .refused("wireless-unwritable")).contains("wireless-unwritable"), true)
+check("notice busy is actionable",
+      Notice.message(code: 0xD001, outcome: .busy).lowercased().contains("try again"), true)
+check("notice text has no opcode",
+      Notice.message(code: 0xD001, outcome: .confirmed(11)).range(of: "0x[0-9A-Fa-f]{4}", options: .regularExpression) == nil, true)
+
 if failures == 0 {
     print("\n=== all unit tests PASSED ===")
     exit(0)
