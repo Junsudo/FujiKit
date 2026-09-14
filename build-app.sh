@@ -31,6 +31,14 @@ codesign --force --deep --sign - "${BUNDLE}"
 echo "4/4  Done → ${BUNDLE}"
 if [ "${1:-}" = "--install" ]; then
   DEST="${HOME}/Applications/${APP_NAME}.app"
+  # One instance only: quit whatever copy is running before the new one
+  # launches, or every rebuild stacks another app holding the old session.
+  if pgrep -xq "${APP_NAME}"; then
+    echo "quitting running ${APP_NAME}…"
+    osascript -e "tell application \"${APP_NAME}\" to quit" >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -xq "${APP_NAME}" || break; sleep 0.5; done
+    pgrep -xq "${APP_NAME}" && pkill -x "${APP_NAME}" && sleep 0.5
+  fi
   rm -rf "$DEST"
   cp -R "$BUNDLE" "$DEST"
   echo "installed → ${DEST}"
