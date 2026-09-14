@@ -1131,6 +1131,43 @@ check("GetCapturePreview cmd bytes",
       previewCmd.map { String(format: "%02x", $0) }.joined(),
       "0c000000" + "01002290" + "15000000")
 
+
+// ====== Display order for named tables (CS-01) ======
+// Pickers used table.keys.sorted(), i.e. SDK wire-code order — LV ZOOM read
+// ×1.0 ×2.5 ×6.0 ×4.0 ×8.0 ×16 ×2.0 … Every named table gets an explicit
+// display order, and camera-advertised enums are sorted through it too.
+func labelsInOrder(_ code: UInt16) -> [String] {
+    (FujiPropertyValues.displayOrder(for: code) ?? []).map { FujiPropertyValues.label(code: code, value: $0) ?? "\($0)" }
+}
+func leadingNumber(_ s: String) -> Double {
+    let cleaned = s.replacingOccurrences(of: "×", with: "").replacingOccurrences(of: "(", with: " ")
+    let token = cleaned.split(separator: " ").first.map(String.init) ?? ""
+    return Double(token) ?? .nan
+}
+let namedCodes: [UInt16] = [0xD001, 0x5005, 0xD018, 0xD201, 0xD030, 0xD029, 0xD189, 0xD023, 0xD01C,
+                           0xD007, 0xD02E, 0xD241, 0xD026, 0xD01B, 0xD020, 0xD322, 0xD213, 0xD025,
+                           0xD323, 0xD35F, 0xD207]
+for code in namedCodes {
+    guard case .named(let table) = FujiPropertyValues.presentation(for: code) else {
+        check(String(format: "0x%04X is a named table", code), false, true); continue
+    }
+    let order = FujiPropertyValues.displayOrder(for: code) ?? []
+    check(String(format: "display order covers 0x%04X (%d values)", code, table.count),
+          Set(order) == Set(table.keys) && order.count == table.count, true)
+}
+let zoom = labelsInOrder(0xD01B).map(leadingNumber)
+check("LV ZOOM display order is by magnification", zoom == zoom.sorted() && zoom.count == 17, true)
+check("LV ZOOM first four", Array(labelsInOrder(0xD01B).prefix(4)), ["×1.0", "×2.0", "×2.5", "×3.3"])
+let nr = labelsInOrder(0xD01C).map(leadingNumber)
+check("NR display order runs +4 … -4", nr == nr.sorted(by: >) && nr.count == 9, true)
+check("AF grid order by point count", FujiPropertyValues.displayOrder(for: 0xD025) ?? [], [1, 3, 2, 4])
+check("drive order Single, CL, CH, BKT, Movie", FujiPropertyValues.displayOrder(for: 0xD201) ?? [], [4, 0x1000, 0x10F0, 0x4000, 8])
+check("quality order RAW first", Array(labelsInOrder(0xD018).prefix(3)), ["RAW + SUPER FINE", "RAW + FINE", "RAW + NORMAL"])
+check("DR order 100 200 400 AUTO", FujiPropertyValues.displayOrder(for: 0xD007) ?? [], [100, 200, 400, 65535])
+check("camera enum sorted through display order", FujiPropertyValues.sortedForDisplay(code: 0xD01B, values: [3, 7, 2]), [7, 2, 3])
+check("unknown values keep position at the end", FujiPropertyValues.sortedForDisplay(code: 0xD01B, values: [99, 3, 7]), [7, 3, 99])
+check("no display order for a scalar prop", FujiPropertyValues.displayOrder(for: 0xD017) == nil, true)
+
 if failures == 0 {
     print("\n=== all unit tests PASSED ===")
     exit(0)

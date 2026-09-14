@@ -4285,7 +4285,7 @@ struct LiveControls: View {
     private let lookRow: [(code: UInt16, label: String)] = [
         (0xD001, "FILM SIM"),
         (0xD023, "GRAIN ⚠︎"),
-        (0xD029, "SHADOW ⚠︎"),
+        (0xD029, "CHROME ⚠︎"),  // SDK calls 0xD029 "Shadowing"; frames record it as Colour Chrome Effect
         (0xD030, "CHR BLUE"),
         (0xD189, "SKIN"),
         (0xD01C, "NR ⚠︎"),
@@ -4365,7 +4365,7 @@ struct PropTile: View {
         // accept right now, and an off-enum write is dropped by design —
         // overriding it with an invented ladder is what broke aperture.
         let fromCamera = session.legalValues(for: code)
-        if !fromCamera.isEmpty { return fromCamera }
+        if !fromCamera.isEmpty { return FujiPropertyValues.sortedForDisplay(code: code, values: fromCamera) }
         // Fallbacks below apply only when the camera advertises nothing
         // for this property.
         if code == 0xD017 { return FujiHelpers.kelvinLadder }
@@ -4374,7 +4374,9 @@ struct PropTile: View {
         if code == 0x5007 { return FujiHelpers.fnumberLadder }
         switch FujiPropertyValues.presentation(for: code) {
         case .named(let table):
-            return table.keys.sorted()
+            // Meaning order (magnification, strength, size), never the SDK
+            // wire-code order the keys happen to sort into.
+            return FujiPropertyValues.displayOrder(for: code) ?? table.keys.sorted()
         case .divided(let by):
             // e.g. Clarity displays -5..5 but wire values are -50..50 in 10s.
             let range: [Int64] = stride(from: -5, through: 5, by: 1).map { Int64($0) * by }

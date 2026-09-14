@@ -349,6 +349,54 @@ public enum FujiPropertyValues {
     ]
 
     /// How to present each property. Codes are GFX100RF (SDK bundle FF0021API).
+    /// The order a named property's values should be listed in a picker —
+    /// by meaning (magnification, strength, size), never by SDK wire code.
+    /// nil when the property has no named table.
+    public static func displayOrder(for code: UInt16) -> [Int64]? {
+        switch code {
+        case 0xD001: return filmSimulation.keys.sorted()          // Fujifilm menu order
+        case 0x5005: return [2, 32781, 32782, 4, 32774, 32769, 32770, 32771, 6, 8, 32775, 32778, 32779, 32780]
+        case 0xD018: return [7, 4, 5, 1, 6, 2, 3]                 // RAW+SF, RAW+F, RAW+N, RAW, SF, F, N
+        case 0xD201: return [4, 0x1000, 0x10F0, 0x4000, 8]        // Single, CL, CH, BKT, Movie
+        case 0xD030, 0xD189: return offWeakStrong.keys.sorted()
+        case 0xD029: return colourChromeEffect.keys.sorted()
+        case 0xD023: return grainEffect.keys.sorted()
+        case 0xD01C: return [20480, 24576, 0, 4096, 8192, 12288, 16384, 28672, 32768]  // +4 … -4
+        case 0xD007: return [100, 200, 400, 65535]
+        case 0xD02E: return [0, 1, 2, 32768]
+        case 0xD241:                                            // by size L/M/S, then ratio
+            let ratio: [String: Int] = ["3:2": 0, "4:3": 1, "1:1": 2, "5:4": 3, "7:6": 4, "16:9": 5, "65:24": 6, "17:6": 7, "3:4": 8]
+            return imageSizeAspect.keys.sorted { a, b in
+                let la = imageSizeAspect[a]!, lb = imageSizeAspect[b]!
+                let sa = "LMS".firstIndex(of: la.first!)!.utf16Offset(in: "LMS"), sb = "LMS".firstIndex(of: lb.first!)!.utf16Offset(in: "LMS")
+                if sa != sb { return sa < sb }
+                return (ratio[String(la.dropFirst(2))] ?? 99) < (ratio[String(lb.dropFirst(2))] ?? 99)
+            }
+        case 0xD026: return mfAssistMode.keys.sorted()
+        case 0xD01B:                                            // by magnification
+            return throughImageZoom.keys.sorted { a, b in
+                (Double(throughImageZoom[a]!.dropFirst()) ?? 0) < (Double(throughImageZoom[b]!.dropFirst()) ?? 0)
+            }
+        case 0xD020, 0xD322, 0xD323: return [1, 2]                // On, Off
+        case 0xD213: return [0, 1, 2]
+        case 0xD025: return [1, 3, 2, 4]                          // 91, 117, 325, 425 points
+        case 0xD35F: return [1, 2]
+        case 0xD207: return [1, 2]
+        default: return nil
+        }
+    }
+
+    /// `values` (from the camera's enum or a table) in display order; values
+    /// the order does not know keep their relative position at the end.
+    public static func sortedForDisplay(code: UInt16, values: [Int64]) -> [Int64] {
+        guard let order = displayOrder(for: code) else { return values }
+        var rank: [Int64: Int] = [:]
+        for (i, v) in order.enumerated() { rank[v] = i }
+        let known = values.filter { rank[$0] != nil }.sorted { rank[$0]! < rank[$1]! }
+        let unknown = values.filter { rank[$0] == nil }
+        return known + unknown
+    }
+
     public static func presentation(for code: UInt16) -> Presentation {
         switch code {
         case 0xD001: return .named(filmSimulation)
