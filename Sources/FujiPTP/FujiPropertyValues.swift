@@ -348,6 +348,85 @@ public enum FujiPropertyValues {
         2: "PC control",
     ]
 
+    /// Capture action (0xD208, SDK "Shoot / SelectCaptureFunction"). The
+    /// value is a command, not a state: libgphoto2 writes it and then sends
+    /// 0x100E InitiateCapture(0,0) to execute it. Source: libgphoto2 2.5.34
+    /// camlibs/ptp2/config.c fuji_action[] plus the D208 comment block, whose
+    /// SDK names are quoted here. Verified there on X-T2/X-T3/X-T4/X-H1/
+    /// GFX100/GFX50R/X-Pro2 over USB.
+    ///
+    /// Sequences libgphoto2 runs:
+    ///   still : 0x0200 → poll 0xD209 until ≠1 (2 ok, 3 no focus) → 0x0304
+    ///   bulb  : 0x0200 → poll 0xD209 → 0x0500 → wait → 0x000C
+    ///   AF-ON : 0x9300 → poll 0xD209 → 0x0005   (X-Pro2: 0x9100 → 0x0001)
+    ///   MF AF : 0xA000 → 0x0006
+    ///   no AF : 0x0004 cancels S1 after a 0xD209 = 3
+    ///
+    /// On the GFX100RF over XApp wireless the 0x0304 / 0x0500 / 0x000C writes
+    /// are ACKed but inert for stills (see App.swift bulb); the BLE release is
+    /// what fires. Keep this table for USB and for reading the value back.
+    public static let captureAction: [Int64: String] = [
+        0x0304: "Shoot (S2→S0)",
+        0x0300: "Shoot (S2)",
+        0x0200: "AF (S1)",
+        0x0004: "Cancel S1",
+        0x0104: "Idle (power-on default)",
+        0x0500: "Bulb start",
+        0x0400: "Bulb start (alt)",
+        0x000C: "Bulb end",
+        0x0600: "1-push AF",
+        0x9300: "AF-ON press",
+        0x0005: "AF-ON release",
+        0x9100: "AF-ON press (X-Pro2)",
+        0x0001: "AF-ON release (X-Pro2)",
+        0xA000: "AF in MF press",
+        0x0006: "AF in MF release",
+        0x9000: "Webcam start",
+        0x0002: "Webcam end",
+        0x9200: "Unknown 0x9200",
+        0x0040: "Unknown 0x0040",
+        0x0804: "Unknown 0x0804",
+        0x0080: "Unknown 0x0080",
+        0x8000: "Auto WB (unconfirmed)",
+        0x000E: "Unknown 0x000E",
+    ]
+
+    /// Every 0x500D ExposureTime wire value Fuji bodies accept, in the
+    /// microsecond encoding, with the label the camera displays. Source:
+    /// libgphoto2 2.5.34 config.c fuji_new_shutterspeed[] (X-T4 era, verified
+    /// on this body for 7812 = 1/125 and 976 = 1/1000). Sub-second values are
+    /// 1e6/nominal rounded down, so 1/640 is 1550 and never 1562. Above 60 s
+    /// the encoding switches to 64000000 + 30 per stop.
+    public static let exposureTimeTable: [Int64: String] = [
+        0xFFFF_FFFF: "BULB",
+        64_000_180: "60m", 64_000_150: "30m", 64_000_120: "15m", 64_000_090: "8m",
+        64_000_060: "4m", 64_000_030: "2m", 64_000_000: "60s",
+        50_796_833: "50s", 40_317_473: "40s", 32_000_000: "30s", 25_398_416: "25s",
+        20_158_736: "20s", 16_000_000: "15s", 12_699_208: "13s", 10_079_368: "10s",
+        8_000_000: "8s", 6_349_604: "6s", 5_039_684: "5s", 4_000_000: "4s",
+        3_174_802: "3s", 2_519_842: "2.5s", 2_000_000: "2s", 1_587_401: "1.6s",
+        1_259_921: "1.3s", 1_000_000: "1s", 793_700: "0.8s", 629_960: "0.6s",
+        500_000: "1/2", 396_850: "0.4s", 314_980: "1/3", 250_000: "1/4",
+        198_425: "1/5", 157_490: "1/6", 125_000: "1/8", 99_212: "1/10",
+        78_745: "1/13", 62_500: "1/15", 49_606: "1/20", 39_372: "1/25",
+        31_250: "1/30", 24_803: "1/40", 19_686: "1/50", 15_625: "1/60",
+        12_401: "1/80", 9_843: "1/100", 7_812: "1/125", 6_200: "1/160",
+        4_921: "1/200", 3_906: "1/250", 3_100: "1/320", 2_460: "1/400",
+        1_953: "1/500", 1_550: "1/640", 1_230: "1/800", 976: "1/1000",
+        775: "1/1250", 615: "1/1600", 488: "1/2000", 387: "1/2500",
+        307: "1/3200", 244: "1/4000", 193: "1/5000", 153: "1/6400",
+        122: "1/8000", 96: "1/10000", 76: "1/13000", 61: "1/16000",
+        48: "1/20000", 38: "1/25000", 30: "1/32000",
+    ]
+
+    /// `exposureTimeTable` keys from BULB down to 1/32000 — the order a
+    /// shutter picker lists them.
+    public static let exposureTimeOrder: [Int64] = {
+        let long = exposureTimeTable.keys.filter { $0 >= 64_000_000 && $0 != 0xFFFF_FFFF }.sorted(by: >)
+        let rest = exposureTimeTable.keys.filter { $0 < 64_000_000 }.sorted(by: >)
+        return [0xFFFF_FFFF] + long + rest
+    }()
+
     /// How to present each property. Codes are GFX100RF (SDK bundle FF0021API).
     /// The order a named property's values should be listed in a picker —
     /// by meaning (magnification, strength, size), never by SDK wire code.
@@ -382,6 +461,9 @@ public enum FujiPropertyValues {
         case 0xD025: return [1, 3, 2, 4]                          // 91, 117, 325, 425 points
         case 0xD35F: return [1, 2]
         case 0xD207: return [1, 2]
+        case 0xD208: return [0x0304, 0x0300, 0x0200, 0x0004, 0x0500, 0x000C, 0x0600,
+                             0x9300, 0x0005, 0xA000, 0x0006, 0x0104]   // shoot, AF, bulb, AF-ON, MF, idle
+        case 0x500D: return exposureTimeOrder
         default: return nil
         }
     }
@@ -453,6 +535,7 @@ public enum FujiPropertyValues {
         case 0xD323: return .named(sdkOnOff)          // Full-time MF: 1=On 2=Off (0 is off-enum)
         case 0xD35F: return .named(focusScaleUnit)    // m vs ft
         case 0xD207: return .named(priorityMode)      // AF vs release priority
+        case 0xD208: return .named(captureAction)     // libgphoto2 fuji_action[]
 
         default: return .raw
         }
@@ -498,18 +581,10 @@ public enum FujiPropertyValues {
             //   Long exposures ≥ 60 s : 64000000 + k, +30 per stop
             //   Everything else   : raw / 1_000_000 seconds
             let u = UInt32(truncatingIfNeeded: value)
-            if u == 0xFFFFFFFF { return "BULB" }
-            if u >= 64_000_000 {
-                // 64000000=60s, 64000030=2m, 64000060=4m, 64000090=8m,
-                // 64000120=15m, 64000150=30m, 64000180=60m.
-                let table: [(UInt32, String)] = [
-                    (64_000_000, "60s"), (64_000_030, "2m"), (64_000_060, "4m"),
-                    (64_000_090, "8m"), (64_000_120, "15m"), (64_000_150, "30m"),
-                    (64_000_180, "60m"),
-                ]
-                for (k, s) in table where k == u { return s }
-                return "\(u)"
-            }
+            // Exact wire values first (BULB, the 64M+ long-exposure band,
+            // and every third-stop nominal the camera itself emits).
+            if let exact = exposureTimeTable[Int64(u)] { return exact }
+            if u >= 64_000_000 { return "\(u)" }
             if u == 0 { return "—" }
             let seconds = Double(u) / 1_000_000.0
             if seconds >= 1 {
@@ -598,6 +673,48 @@ public enum FujiPropertyValues {
 /// Keeping them in FujiPTP means fuji-unit-test can verify them without
 /// pulling in the whole FujiWirelessMac target (which needs SwiftUI/AppKit).
 public enum FujiHelpers {
+
+    /// Which byte of 0xD17C carries the column. Settled by the on-camera
+    /// calibration probe (AP-02); kept as data, not a constant.
+    public enum AFPointOrder: String { case colHigh, rowHigh }
+
+    /// AF point grid for a 0xD025 FocusPoints value: 1 = 13×7, 2 = 25×13,
+    /// 3 = 13×9, 4 = 25×17 (libgphoto2 fuji_focuspoints, SDK_FOCUS_POINTS_*).
+    public static func afGridDims(_ gridType: Int64) -> (cols: Int, rows: Int) {
+        switch gridType {
+        case 1: return (13, 7)
+        case 2: return (25, 13)
+        case 3: return (13, 9)
+        case 4: return (25, 17)
+        default: return (13, 9)   // the GFX100RF's default grid, seen in every 0xD17C value so far
+        }
+    }
+
+    /// View-fraction (0..1, y down) → 1-based (col, row) on the AF grid.
+    /// Floor-of-cells so the centre tap lands on the centre cell of an
+    /// odd-sized grid (0.5 × 13 → cell 6 → col 7).
+    public static func tapToAFPoint(xf: Double, yf: Double, dims: (cols: Int, rows: Int)) -> (col: Int, row: Int) {
+        func cell(_ f: Double, _ n: Int) -> Int {
+            guard n > 0 else { return 1 }
+            let k = Int((max(0.0, min(0.9999, f)) * Double(n)).rounded(.down))
+            return max(1, min(n, k + 1))
+        }
+        return (cell(xf, dims.cols), cell(yf, dims.rows))
+    }
+
+    /// New 0xD17C value: the current value's upper 16 bits kept as they are
+    /// (grid type and the unknown top byte), col/row in the low two bytes.
+    public static func packAFPoint(current: UInt32, col: Int, row: Int, order: AFPointOrder) -> UInt32 {
+        let c = UInt32(UInt8(clamping: col)), r = UInt32(UInt8(clamping: row))
+        let low: UInt32 = order == .colHigh ? (c << 8) | r : (r << 8) | c
+        return (current & 0xFFFF_0000) | low
+    }
+
+    public static func unpackAFPoint(_ value: UInt32, order: AFPointOrder) -> (gridType: Int, col: Int, row: Int) {
+        let gridType = Int((value >> 16) & 0xFF)
+        let hi = Int((value >> 8) & 0xFF), lo = Int(value & 0xFF)
+        return order == .colHigh ? (gridType, hi, lo) : (gridType, lo, hi)
+    }
 
     /// View-fraction (0..1) → Fuji AF grid coord (h, v ∈ -3..3).
     /// Uses floor-of-7-cells so the mapping is symmetric around the centre:

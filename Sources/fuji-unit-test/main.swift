@@ -41,6 +41,26 @@ check("SHUT 1000000", FujiPropertyValues.label(code: 0x500D, value: 1000000) ?? 
 check("SHUT 250000", FujiPropertyValues.label(code: 0x500D, value: 250000) ?? "", "1/4")
 check("SHUT bulb", FujiPropertyValues.label(code: 0x500D, value: 0xFFFFFFFF) ?? "", "BULB")
 check("SHUT 60s (64000000)", FujiPropertyValues.label(code: 0x500D, value: 64_000_000) ?? "", "60s")
+// Exact libgphoto2 fuji_new_shutterspeed[] values resolve from the table,
+// not the log-snap: 1550 is the camera's own 1/640, 30 is 1/32000, and the
+// long-exposure band tops out at 60m.
+check("SHUT 1550 exact 1/640", FujiPropertyValues.label(code: 0x500D, value: 1550) ?? "", "1/640")
+check("SHUT 30 exact 1/32000", FujiPropertyValues.label(code: 0x500D, value: 30) ?? "", "1/32000")
+check("SHUT 793700 exact 0.8s", FujiPropertyValues.label(code: 0x500D, value: 793_700) ?? "", "0.8s")
+check("SHUT 64000180 exact 60m", FujiPropertyValues.label(code: 0x500D, value: 64_000_180) ?? "", "60m")
+check("SHUT table size", FujiPropertyValues.exposureTimeTable.count, 71)
+check("SHUT order starts BULB", FujiPropertyValues.exposureTimeOrder.first ?? 0, Int64(0xFFFF_FFFF))
+check("SHUT order ends 1/32000", FujiPropertyValues.exposureTimeOrder.last ?? 0, Int64(30))
+check("SHUT order 60m before 60s",
+      (FujiPropertyValues.exposureTimeOrder.firstIndex(of: 64_000_180) ?? 99) < (FujiPropertyValues.exposureTimeOrder.firstIndex(of: 64_000_000) ?? 0), true)
+
+// 0xD208 capture action — libgphoto2 fuji_action[] names.
+check("D208 0x0304 shoot", FujiPropertyValues.label(code: 0xD208, value: 0x0304) ?? "", "Shoot (S2→S0)")
+check("D208 0x0200 AF", FujiPropertyValues.label(code: 0xD208, value: 0x0200) ?? "", "AF (S1)")
+check("D208 0x0500 bulb start", FujiPropertyValues.label(code: 0xD208, value: 0x0500) ?? "", "Bulb start")
+check("D208 0x000C bulb end", FujiPropertyValues.label(code: 0xD208, value: 0x000C) ?? "", "Bulb end")
+check("D208 unknown raw", FujiPropertyValues.label(code: 0xD208, value: 0x1234) == nil, true)
+check("D208 display order shoot first", FujiPropertyValues.displayOrder(for: 0xD208)?.first ?? 0, Int64(0x0304))
 
 // EV APEX/1000: 333 → +1/3 EV, -667 → -2/3 EV, 1000 → +1 EV
 check("EV 0", FujiPropertyValues.label(code: 0x5010, value: 0) ?? "", "0 EV")
@@ -1264,6 +1284,26 @@ check("more-menu is not called MODE", ToolbarLayout.label(.moreMenu) == "MODE", 
 let bottomLabels = ToolbarLayout.bottomBar.map(ToolbarLayout.label)
 check("bottom bar labels unique", Set(bottomLabels).count, bottomLabels.count)
 check("no label shared between strip and bottom bar", Set(toolbarLabels).intersection(bottomLabels).isEmpty, true)
+
+
+// ====== AF point over 0xD17C (AP-01) ======
+// The camera advertises 0xD17C rw; its low bytes track the AF frame
+// (0x04030806 = grid 3 (13×9), col 8, row 6). Taps must map to 1-based
+// grid coordinates and pack them without touching the upper 16 bits.
+check("afGridDims 1 = 13×7", FujiHelpers.afGridDims(1) == (13, 7), true)
+check("afGridDims 2 = 25×13", FujiHelpers.afGridDims(2) == (25, 13), true)
+check("afGridDims 3 = 13×9", FujiHelpers.afGridDims(3) == (13, 9), true)
+check("afGridDims 4 = 25×17", FujiHelpers.afGridDims(4) == (25, 17), true)
+check("tap centre → (7,5) on 13×9", FujiHelpers.tapToAFPoint(xf: 0.5, yf: 0.5, dims: (13, 9)) == (7, 5), true)
+check("tap top-left → (1,1)", FujiHelpers.tapToAFPoint(xf: 0.0, yf: 0.0, dims: (13, 9)) == (1, 1), true)
+check("tap bottom-right → (13,9)", FujiHelpers.tapToAFPoint(xf: 1.0, yf: 1.0, dims: (13, 9)) == (13, 9), true)
+check("tap just left of centre stays left", FujiHelpers.tapToAFPoint(xf: 0.45, yf: 0.5, dims: (13, 9)).col < 7, true)
+check("pack colHigh (7,5) into 0x04030806", FujiHelpers.packAFPoint(current: 0x04030806, col: 7, row: 5, order: .colHigh), UInt32(0x04030705))
+check("pack rowHigh (7,5) into 0x04030806", FujiHelpers.packAFPoint(current: 0x04030806, col: 7, row: 5, order: .rowHigh), UInt32(0x04030507))
+check("pack keeps the upper 16 bits", FujiHelpers.packAFPoint(current: 0x41180509, col: 1, row: 1, order: .colHigh) & 0xFFFF0000, UInt32(0x41180000))
+check("unpack colHigh", FujiHelpers.unpackAFPoint(0x04030806, order: .colHigh) == (3, 8, 6), true)
+check("unpack rowHigh", FujiHelpers.unpackAFPoint(0x04030806, order: .rowHigh) == (3, 6, 8), true)
+check("pack/unpack round trip", FujiHelpers.unpackAFPoint(FujiHelpers.packAFPoint(current: 0x04030806, col: 13, row: 9, order: .colHigh), order: .colHigh) == (3, 13, 9), true)
 
 if failures == 0 {
     print("\n=== all unit tests PASSED ===")

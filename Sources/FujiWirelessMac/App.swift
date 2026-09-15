@@ -1105,7 +1105,23 @@ final class Session: ObservableObject {
     // AF box currently displayed on liveview: h/v in Fuji grid coords
     // (-3..3), size 1..5. Updated when the user taps a spot on the
     // preview; the overlay draws the box at that position.
-    @Published var afBox: (h: Int32, v: Int32, size: Int32)? = nil
+    /// Last AF frame the app asked for, 1-based on the camera's point grid.
+    @Published var afPoint: (col: Int, row: Int, cols: Int, rows: Int)? = nil
+    /// Which byte of 0xD17C carries the column — settled by the calibration
+    /// probe on the camera (AP-02) and remembered.
+    var afPointOrder: FujiHelpers.AFPointOrder {
+        get { FujiHelpers.AFPointOrder(rawValue: UserDefaults.standard.string(forKey: "af.d17cOrder") ?? "") ?? .colHigh }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "af.d17cOrder"); append("focus: 0xD17C byte order = \(newValue.rawValue)") }
+    }
+    /// Grid the camera is using: 0xD025 when it has been seen, else the
+    /// grid byte of the last 0xD17C value, else 13×9.
+    var afGridDims: (cols: Int, rows: Int) {
+        if let g = settings[0xD025] { return FujiHelpers.afGridDims(g) }
+        if let v = settings[0xD17C] {
+            return FujiHelpers.afGridDims(Int64(FujiHelpers.unpackAFPoint(UInt32(truncatingIfNeeded: v), order: afPointOrder).gridType))
+        }
+        return FujiHelpers.afGridDims(3)
+    }
     // Movie recording state — true while camera is recording.
     @Published var recordingMovie: Bool = false
     /// Monotonic shutter completion counter — not user-facing, used only by
@@ -1271,18 +1287,32 @@ final class Session: ObservableObject {
             append("focus: tap refused — not in liveview or busy")
             return
         }
-        let (h, v) = Session.tapToFujiGrid(xf: xf, yf: yf)
-        let size: Int32 = afBoxSize
-        append(String(format: "focus: tap (%.2f, %.2f) → grid h=%d v=%d size=%d", xf, yf, h, v, size))
-        afBox = (h, v, size)
+        let dims = afGridDims
+        let (col, row) = FujiHelpers.tapToAFPoint(xf: xf, yf: yf, dims: dims)
+        let order = afPointOrder
+        append(String(format: "focus: tap (%.2f, %.2f) → col %d row %d on %d×%d (%@)", xf, yf, col, row, dims.cols, dims.rows, order.rawValue))
+        afPoint = (col, row, dims.cols, dims.rows)
         Task {
-            let err = await Task.detached { [weak self] () -> String? in
-                guard let self else { return "session gone" }
-                do { try self.ptp.setFocusArea(h: h, v: v, size: size); return nil }
-                catch { return error.localizedDescription }
+            // 0xD17C is the AF-frame property this body advertises as
+            // writable; 0xD395 (the libgphoto2 USB string) is ACKed and
+            // dropped over XApp Wi-Fi, so it is only a fallback now.
+            let result = await Task.detached { [weak self] () -> Result<UInt32, Error> in
+                guard let self else { return .failure(FujiPTPError.notConnected) }
+                do { return .success(try self.ptp.setAFPointD17C(col: col, row: row, order: order)) }
+                catch { return .failure(error) }
             }.value
-            if let err { self.append("focus: setFocusArea FAILED — \(err)"); return }
-            self.append("focus: AF box → h=\(h) v=\(v) size=\(size) OK")
+            switch result {
+            case .success(let v):
+                self.settings[0xD17C] = Int64(v)
+                self.append(String(format: "focus: AF frame → col %d row %d OK (0xD17C = 0x%08X)", col, row, v))
+                self.recordWriteOutcome(0xD17C, .confirmed(Int64(v)))
+            case .failure(let err):
+                self.append("focus: 0xD17C did not take — \(err.localizedDescription); sending the 0xD395 string as a fallback")
+                let (h, v) = Session.tapToFujiGrid(xf: xf, yf: yf)
+                let size = self.afBoxSize
+                _ = await Task.detached { [weak self] in try? self?.ptp.setFocusArea(h: h, v: v, size: size) }.value
+                self.recordWriteOutcome(0xD17C, .unverified(Int64(FujiHelpers.packAFPoint(current: 0, col: col, row: row, order: order))))
+            }
             // Physical half-press over BLE so the camera actually DRIVES
             // AF at the new point — the PTP D208 action path is inert on
             // this body. Debounced: while the user is still moving the
@@ -3457,6 +3487,32 @@ final class Session: ObservableObject {
                 return lines.joined(separator: "; ")
             }.value
             self.append("halfpress-wifi: \(out)")
+        }
+    }
+
+    /// MORE ▸ Diagnostics: writes three corners through 0xD17C with each
+    /// byte order, 3 s apart, so the camera screen shows which order moves
+    /// the AF frame top-left → top-right → bottom-left (AP-02).
+    func afPointCalibrate() {
+        guard mode == .liveview, !isBusy else { append("af-calib: needs liveview + idle"); return }
+        isBusy = true
+        let dims = afGridDims
+        append("af-calib: watch the camera — for each order: top-left, top-right, bottom-left, 3 s apart")
+        Task {
+            defer { self.isBusy = false }
+            for order in [FujiHelpers.AFPointOrder.colHigh, .rowHigh] {
+                for (name, col, row) in [("top-left", 1, 1), ("top-right", dims.cols, 1), ("bottom-left", 1, dims.rows)] {
+                    let line = await Task.detached { [weak self] () -> String in
+                        guard let self else { return "session gone" }
+                        do { return String(format: "0x%08X", try self.ptp.setAFPointD17C(col: col, row: row, order: order)) }
+                        catch { return "failed — \(error.localizedDescription)" }
+                    }.value
+                    self.append("af-calib \(order.rawValue) \(name) (col \(col), row \(row)) → \(line)")
+                    self.afPoint = (col, row, dims.cols, dims.rows)
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                }
+            }
+            self.append("af-calib: done — pick the order whose three moves matched the camera under MORE ▸ Diagnostics")
         }
     }
 
@@ -5650,8 +5706,8 @@ struct LiveviewCanvas: View {
                 if session.overlayLevel { LevelOverlay(tilt: session.tiltDegrees) }
                 if session.overlayAFGrid { AFGridOverlay(imageRect: fit) }
                 AspectGuideOverlay(guide: session.aspectGuide)
-                if let box = session.afBox {
-                    AFBoxOverlay(box: box, imageRect: fit)
+                if let box = session.afPoint {
+                    AFBoxOverlay(point: box, size: Int(session.afBoxSize), imageRect: fit)
                 }
                 if session.overlayHist {
                     VStack { Spacer()
@@ -6048,6 +6104,9 @@ struct LiveviewCanvas: View {
                     Button("Auto-test property writes") { session.autoTestWrites() }
                     Button("Dump 0x902B DeviceInfo") { session.dumpDeviceInfo() }
                     Button("PTP half-press probe (no picture)") { session.halfPressProbeRun() }
+                    Button("AF point calibration (watch the camera)") { session.afPointCalibrate() }
+                    Button("AF byte order: column high (default)") { session.afPointOrder = .colHigh }
+                    Button("AF byte order: row high") { session.afPointOrder = .rowHigh }
                 }
                 Section("Recipes") {
                     ForEach(Session.recipes.keys.sorted(), id: \.self) { name in
@@ -6084,20 +6143,21 @@ struct LiveviewCanvas: View {
 /// we project that back onto view space and pick a size proportional to
 /// the `size` field (1..5).
 struct AFBoxOverlay: View {
-    let box: (h: Int32, v: Int32, size: Int32)
+    /// 1-based (col, row) on a cols×rows point grid — the 0xD17C coordinates.
+    let point: (col: Int, row: Int, cols: Int, rows: Int)
+    let size: Int
     /// The aspect-fit rect of the displayed frame — NOT the whole view.
     /// Drawing against the whole view offset the box by the letterbox
     /// bar width ("yellow box lands nowhere near the click").
     let imageRect: CGRect
     var body: some View {
-        let colWidth = imageRect.width / 7
-        let rowHeight = imageRect.height / 7
-        let cx = imageRect.minX + (CGFloat(box.h + 3) + 0.5) * colWidth
-        // Fuji v axis: +3 top, -3 bottom → invert for view coords.
-        let cy = imageRect.minY + (CGFloat(3 - box.v) + 0.5) * rowHeight
+        let colWidth = imageRect.width / CGFloat(max(1, point.cols))
+        let rowHeight = imageRect.height / CGFloat(max(1, point.rows))
+        let cx = imageRect.minX + (CGFloat(point.col) - 0.5) * colWidth
+        let cy = imageRect.minY + (CGFloat(point.row) - 0.5) * rowHeight
         // Box side scales with the image, not the window: size 1..5 →
-        // 0.8..2.0 grid cells.
-        let side: CGFloat = colWidth * (0.5 + 0.3 * CGFloat(box.size))
+        // roughly 1.5..4.5 grid cells.
+        let side: CGFloat = colWidth * (0.75 + 0.75 * CGFloat(size))
         Rectangle()
             .stroke(Color.yellow, lineWidth: 2)
             .frame(width: side, height: side)

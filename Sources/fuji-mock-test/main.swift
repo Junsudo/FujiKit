@@ -942,6 +942,23 @@ if setScenario(15) {
 } else {
     fail("FAIL: halfpress probe — could not set scenario 15")
 }
+
+// ====== AF point write over 0xD17C (AP-01) ======
+// A tap must read 0xD17C, write the packed value, read it back — and
+// never fall back to the dropped 0xD395 string when the read-back matches.
+if setScenario(0) {
+    do {
+        let after = try session.setAFPointD17C(col: 7, row: 5, order: .colHigh)
+        check("afpoint: camera holds the packed value", after, UInt32(0x04030705))
+    } catch {
+        fail("FAIL: afpoint — setAFPointD17C threw \(error)")
+    }
+    let tail = opsAfter("SCENARIO=0", in: (mockState()?["op_history"] as? [String]) ?? [])
+    check("afpoint: read → write → read order", inOrder(tail, ["GET_0xD17C", "SET_0xD17C=67307269", "GET_0xD17C"]), true)
+    check("afpoint: no 0xD395 fallback when D17C read back", tail.contains { $0.hasPrefix("SET_0xD395") }, false)
+} else {
+    fail("FAIL: afpoint — could not set scenario 0")
+}
 _ = setScenario(0)
 
 // Mock state probe — the mock's sequence-gate verdict must reach this

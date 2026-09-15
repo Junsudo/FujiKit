@@ -326,6 +326,9 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
             payload = struct.pack("<H", STATE["d208"] & 0xFFFF)
         elif prop == 0xD209 and STATE["d209_queue"]:
             payload = struct.pack("<H", STATE["d209_queue"].pop(0))
+        elif prop in STATE.get("props_set", {}):
+            # 0xD17C AF frame: the value the client wrote reads back (u32)
+            payload = struct.pack("<I", STATE["props_set"][prop] & 0xFFFFFFFF)
         else:
             payload = _mock_prop_value(prop)
         _send_container(sock, 2, code, txid, data=payload)
@@ -532,6 +535,10 @@ def _wait_and_ack_data_then_response_tracked(sock, code, txid, prop):
     print(f"[{now()}] cmd:   set data phase tx={dtxid} payload={hexdump(payload)}")
     if prop is not None and len(payload) >= 2:
         v = struct.unpack("<H", payload[:2])[0]
+        if prop == 0xD17C and len(payload) >= 4:
+            # AF frame is a u32: record and echo the whole value
+            v = struct.unpack("<I", payload[:4])[0]
+            STATE.setdefault("props_set", {})[prop] = v
         _record_op(f"SET_0x{prop:04X}={v}")
         if prop == 0xDF00:
             STATE["df00"] = v
@@ -595,6 +602,7 @@ MOCK_VALUES = {
     0xD322: (4, 1),          # Long NR Off
     0xD213: (4, 0),          # AE lock Off
     0xD025: (4, 3),          # 117-point grid
+    0xD17C: (6, 0x04030806), # AF frame: top byte 4, grid 3 (13×9), col 8, row 6 (as seen on the GFX100RF)
     0xD323: (4, 0),          # DMF Off
     0xD35F: (4, 1),          # Meters
     0xD207: (4, 1),          # AF priority

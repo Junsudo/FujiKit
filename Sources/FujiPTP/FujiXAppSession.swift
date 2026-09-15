@@ -1816,6 +1816,34 @@ public final class FujiXAppSession {
         log("focus: 0xD395 set '\(ascii)' (\(payload.count) B PTP STR)")
     }
 
+    /// Moves the AF frame through 0xD17C, the property this body advertises
+    /// as writable (0xD395 FocusArea4 is ACKed and dropped over XApp Wi-Fi).
+    /// Reads the current value, keeps its upper 16 bits, writes col/row,
+    /// reads back; throws when the read-back does not carry the new value.
+    /// Returns the value the camera holds afterwards.
+    @discardableResult
+    public func setAFPointD17C(col: Int, row: Int, order: FujiHelpers.AFPointOrder) throws -> UInt32 {
+        return try batch {
+            func u32(_ d: Data) -> UInt32? {
+                d.count >= 4 ? d.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian : nil
+            }
+            guard let current = u32(try getProp(0xD17C, readTimeout: 3)) else {
+                throw FujiPTPError.timeout("0xD17C unreadable before the write")
+            }
+            let target = FujiHelpers.packAFPoint(current: current, col: col, row: row, order: order)
+            var le = target.littleEndian
+            try setProp(0xD17C, payload: Data(bytes: &le, count: 4), readTimeout: 3)
+            guard let now = u32(try getProp(0xD17C, readTimeout: 3)) else {
+                throw FujiPTPError.timeout("0xD17C read-back empty after the write")
+            }
+            log(String(format: "focus: 0xD17C 0x%08X → wrote 0x%08X → read back 0x%08X", current, target, now))
+            guard now == target else {
+                throw FujiPTPError.timeout(String(format: "0xD17C did not take: wanted 0x%08X, camera holds 0x%08X", target, now))
+            }
+            return now
+        }
+    }
+
     /// Moves manual focus by `delta` pulses.
     ///
     /// CORRECTED (Fujifilm SDK teardown, verified in FF0022API): 0xD171 is
