@@ -47,8 +47,17 @@ final class PermissionsWarmup: NSObject, ObservableObject, CBCentralManagerDeleg
     nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {}
 }
 
+/// Closing the last window quits the app. Without this a closed window
+/// left the process in the Dock with the camera session, keepalive and
+/// liveview still running — "the app keeps running in the background".
+/// Quitting goes through the willTerminate hook, which closes the session.
+final class FujiAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
 @main
 struct FujiWirelessMacApp: App {
+    @NSApplicationDelegateAdaptor(FujiAppDelegate.self) private var appDelegate
     @StateObject private var permissions = PermissionsWarmup()
     var body: some Scene {
         WindowGroup("Fuji Wireless") {
