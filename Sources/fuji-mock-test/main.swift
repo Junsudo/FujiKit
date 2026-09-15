@@ -5,6 +5,9 @@ import FujiPTP
 let session = FujiXAppSession()
 var failures = 0
 func fail(_ message: String) { print(message); failures += 1 }
+func check<T: Equatable>(_ name: String, _ actual: T, _ expected: T) {
+    if actual == expected { print("PASS: \(name)") } else { fail("FAIL: \(name) — got \(actual), expected \(expected)") }
+}
 var logLines: [String] = []
 let logLinesLock = NSLock()   // onLog fires from the drainer/reader threads too
 session.onLog = { line in
@@ -906,6 +909,38 @@ if setScenario(13) {
     if !reconnect() { exit(1) }   // a RED enterRemoteMode may have moved the mock into liveview
 } else {
     fail("FAIL: cancel — could not set scenario 13")
+}
+
+// ====== PTP half-press probe (HP-01) ======
+// Scenario 15 'halfpress': the mock answers 0x9026/0x9027 with OK and
+// queues a D209 script (1, 1, 2) at every lock. The probe must run A, B,
+// C in order, pair every lock with a release, poll D209 while holding,
+// and never write D208 = 0x0304 (a real capture on the body).
+func opsAfter(_ marker: String, in ops: [String]) -> [String] {
+    guard let i = ops.lastIndex(of: marker) else { return [] }
+    return Array(ops[(i + 1)...])
+}
+if setScenario(15) {
+    let lines = session.halfPressProbe(hold: 0.3)
+    for l in lines { print("[probe] \(l.step): \(l.text)") }
+    let ops = (mockState()?["op_history"] as? [String]) ?? []
+    let tail = opsAfter("SCENARIO=15", in: ops)
+    let wantA: [String] = ["LockS1Lock(0)", "GET_0xD209", "UnlockS1Lock"]
+    let wantB: [String] = ["LockS1Lock(1)", "GET_0xD209", "UnlockS1Lock"]
+    let wantC: [String] = ["ACTION_S1_AF", "InitiateCapture", "GET_0xD209", "ACTION_CANCEL_S1", "InitiateCapture"]
+    check("halfpress probe: path A order", inOrder(tail, wantA), true)
+    check("halfpress probe: path B order", inOrder(tail, wantB), true)
+    check("halfpress probe: path C order", inOrder(tail, wantC), true)
+    check("halfpress probe: A before B before C",
+          inOrder(tail, ["LockS1Lock(0)", "LockS1Lock(1)", "ACTION_S1_AF"]), true)
+    let locks = tail.filter { $0.hasPrefix("LockS1Lock") }.count
+    let unlocks = tail.filter { $0 == "UnlockS1Lock" }.count
+    check("halfpress probe: every lock released", locks == unlocks && locks == 2, true)
+    check("halfpress probe: no real capture armed", tail.contains("ACTION_SHOOT"), false)
+    check("halfpress probe: reports three steps", Set(lines.map(\.step)).isSuperset(of: ["A", "B", "C"]), true)
+    check("halfpress probe: D209 sequence reported", lines.contains { $0.text.contains("D209") }, true)
+} else {
+    fail("FAIL: halfpress probe — could not set scenario 15")
 }
 _ = setScenario(0)
 

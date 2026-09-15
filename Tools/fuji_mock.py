@@ -74,8 +74,8 @@ OPCODES = {
     0x9020: "InitiateMovieCapture",
     0x9021: "TerminateMovieCapture",
     0x9022: "GetCapturePreview",
-    0x9026: "SetFocusPoint",
-    0x9027: "ResetFocusPoint",
+    0x9026: "LockS1Lock",
+    0x9027: "UnlockS1Lock",
     0x902B: "GetDeviceInfo_Fuji",
     0x9050: "GetImageImportFolders",
     0x9053: "GetImageImportDates",
@@ -162,6 +162,7 @@ STATE = {
     #   12 late-data-only — 0x9050 is not answered; the NEXT command is preceded by a DATA
     #                    container for the old txid and no RESPONSE ever comes
     #   13 slow-chunks — 30 MiB object, 300 ms before every chunk
+    #   15 halfpress   — 0x9026/0x9027 answer OK; every lock queues D209 = 1, 1, 2 (HP-01)
     "object_size": 3 * 1024 * 1024,
     "hang_at_chunk": None,
     "peer_close_at_chunk": None,
@@ -504,6 +505,16 @@ def _reply_to(sock, code, txid, params, sock_hint=None):
             _send_container(sock, 2, code, txid, data=payload)
             _send_container(sock, 3, 0x2001, txid)
             print(f"[{now()}] cmd:   → fake preview {len(payload)} B + OK")
+    elif code == 0x9026:  # LockS1Lock(afArea) — Wi-Fi half-press (HP-01)
+        _record_op(f"LockS1Lock({params[0] if params else 0})")
+        if STATE["scenario"] == 15:
+            STATE["d209_queue"] = [1, 1, 2]   # searching, searching, locked
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → LockS1Lock OK")
+    elif code == 0x9027:  # UnlockS1Lock
+        _record_op("UnlockS1Lock")
+        _send_container(sock, 3, 0x2001, txid)
+        print(f"[{now()}] cmd:   → UnlockS1Lock OK")
     else:
         _send_container(sock, 3, 0x2001, txid)
         print(f"[{now()}] cmd:   → OK (default)")

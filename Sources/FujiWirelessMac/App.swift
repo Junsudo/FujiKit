@@ -3460,6 +3460,20 @@ final class Session: ObservableObject {
         }
     }
 
+    /// MORE ▸ Diagnostics: measures the PTP half-press candidates without
+    /// taking a picture (HP-02 reads the lines it logs).
+    func halfPressProbeRun() {
+        guard mode == .liveview, !isBusy else { append("halfpress-probe: needs liveview + idle"); return }
+        isBusy = true
+        append("halfpress-probe: A 0x9026(0) / B 0x9026(1) / C D208 S1 — no picture is taken")
+        Task {
+            defer { self.isBusy = false }
+            let lines = await Task.detached { [weak self] in self?.ptp.halfPressProbe() ?? [] }.value
+            for l in lines { self.append("halfpress-probe \(l.step): \(l.text)") }
+            self.append("halfpress-probe: done — \(lines.count) step(s) recorded")
+        }
+    }
+
     /// 0x9030 CancelInitiateCapture — the documented way to unwedge a capture
     /// the camera accepted but never finished.
     func cancelCapture() {
@@ -6033,6 +6047,7 @@ struct LiveviewCanvas: View {
                 Section("Diagnostics") {
                     Button("Auto-test property writes") { session.autoTestWrites() }
                     Button("Dump 0x902B DeviceInfo") { session.dumpDeviceInfo() }
+                    Button("PTP half-press probe (no picture)") { session.halfPressProbeRun() }
                 }
                 Section("Recipes") {
                     ForEach(Session.recipes.keys.sorted(), id: \.self) { name in

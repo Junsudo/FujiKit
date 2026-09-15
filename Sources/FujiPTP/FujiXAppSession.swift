@@ -1943,6 +1943,70 @@ public final class FujiXAppSession {
         return reply.code
     }
 
+    /// One line per probe step, for the session log and the HP-02 verdict table.
+    public struct HalfPressProbeLine: Equatable {
+        public let step: String
+        public let text: String
+    }
+
+    /// Measures the two PTP half-press candidates without taking a picture:
+    ///   A  0x9026 LockS1Lock(afArea 0) → D209 polled for `hold` → 0x9027
+    ///   B  the same with afArea 1
+    ///   C  D208 = 0x0200 (verified read-back) → 0x100E → D209 → D208 = 0x0004 → 0x100E
+    /// C is skipped when the D208 arm cannot be verified: 0x100E after a
+    /// dropped arm fires whatever was armed last, i.e. a real capture.
+    /// Every lock is paired with its release even when a step throws.
+    public func halfPressProbe(hold: TimeInterval = 1.2) -> [HalfPressProbeLine] {
+        var lines: [HalfPressProbeLine] = []
+        func add(_ step: String, _ text: String) {
+            lines.append(HalfPressProbeLine(step: step, text: text))
+            log("halfpress-probe \(step): \(text)")
+        }
+        func hex(_ c: UInt16) -> String { String(format: "0x%04X", c) }
+        /// Distinct D209 values seen while polling every 50 ms for `seconds`.
+        func watchD209(_ seconds: TimeInterval) -> String {
+            var seq: [UInt16] = []
+            let end = Date().addingTimeInterval(seconds)
+            repeat {
+                if let v = afStatus(), seq.last != v { seq.append(v) }
+                Thread.sleep(forTimeInterval: 0.05)
+            } while Date() < end
+            return seq.isEmpty ? "D209 unreadable" : "D209 " + seq.map(hex).joined(separator: "→")
+        }
+        return batch {
+            for (step, area) in [("A", UInt32(0)), ("B", UInt32(1))] {
+                let t0 = Date()
+                let lockCode: UInt16
+                do { lockCode = try lockS1(afArea: area) } catch {
+                    add(step, "0x9026(afArea=\(area)) failed — \(error.localizedDescription)")
+                    continue
+                }
+                let seq = watchD209(hold)
+                let release: String
+                do { release = "0x9027 → " + hex(try unlockS1()) } catch { release = "0x9027 failed — \(error.localizedDescription)" }
+                add(step, "0x9026(afArea=\(area)) → \(hex(lockCode)); \(seq); \(release); \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+            }
+            // C — only with a verified arm: 0x100E after a dropped D208 write
+            // executes whatever was armed last, i.e. takes a picture.
+            do { try armD208Verified(0x0200, "S1_AF") } catch {
+                add("C", "D208=0x0200 not verifiable on this body — skipped, 0x100E not sent (\(error.localizedDescription))")
+                return lines
+            }
+            let t0 = Date()
+            var text = "D208=0x0200 verified"
+            do { let r = try transact(0x100E, params: [0, 0], readTimeout: 5); text += "; 0x100E → \(hex(r.code))" }
+            catch { text += "; 0x100E failed — \(error.localizedDescription)" }
+            text += "; " + watchD209(hold)
+            do {
+                try armD208Verified(0x0004, "CANCEL_S1")
+                let r = try transact(0x100E, params: [0, 0], readTimeout: 5)
+                text += "; cancel D208=0x0004 + 0x100E → \(hex(r.code))"
+            } catch { text += "; cancel failed — \(error.localizedDescription)" }
+            add("C", text + "; \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+            return lines
+        }
+    }
+
     /// Cancel a capture that has been initiated — 0x9030 CancelInitiateCapture
     /// (libfuji lib/fujiptp.h:379-395). Useful to unwedge a stuck shutter.
     @discardableResult
