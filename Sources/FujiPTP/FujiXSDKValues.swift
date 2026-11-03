@@ -1,0 +1,85 @@
+import Foundation
+
+/// Labels for the values the FUJIFILM Camera Control SDK uses for exposure.
+/// These are the SDK's own encodings, not PTP property values:
+///   shutter   — microseconds on a power-of-two ladder (1/60 = 15625, 1/4000 = 244), -1 = BULB
+///   ISO       — plain numbers; negative = AUTO (-10 AUTO, -400 AUTO 400, -1…-4 AUTO slots)
+///   aperture  — F number × 100 (280 = f/2.8); 0 = no lens contact, 0xFFFF = AUTO
+///   EV bias   — thirds of a stop × 10 (30 = +1, -20 = -2/3)
+///   AE mode   — 1 M, 3 A, 4 S, 6 P
+public enum XSDKValues {
+    /// Nominal third-stop speeds faster than one second, index = thirds above 1".
+    private static let fast: [String] = [
+        "1\"", "1/1.3", "1/1.6", "1/2", "1/2.5", "1/3", "1/4", "1/5", "1/6", "1/8",
+        "1/10", "1/13", "1/15", "1/20", "1/25", "1/30", "1/40", "1/50", "1/60", "1/80",
+        "1/100", "1/125", "1/160", "1/200", "1/250", "1/320", "1/400", "1/500", "1/640", "1/800",
+        "1/1000", "1/1250", "1/1600", "1/2000", "1/2500", "1/3200", "1/4000", "1/5000", "1/6400", "1/8000",
+        "1/10000", "1/12800", "1/16000", "1/20000", "1/25600", "1/32000", "1/40000", "1/51200", "1/64000", "1/80000",
+        "1/102400", "1/128000", "1/160000", "1/180000",
+    ]
+    /// Nominal third-stop speeds of one second and longer, index = thirds below 1".
+    private static let slow: [String] = [
+        "1\"", "1.3\"", "1.6\"", "2\"", "2.5\"", "3\"", "4\"", "5\"", "6.5\"", "8\"",
+        "10\"", "13\"", "15\"", "20\"", "25\"", "30\"", "40\"", "50\"", "60\"",
+    ]
+
+    public static func shutterLabel(_ v: Int) -> String {
+        if v == -1 { return "BULB" }
+        guard v > 0 else { return "—" }
+        let thirds = Int((3 * log2(1_000_000.0 / Double(v))).rounded())
+        if thirds >= 0 { return thirds < fast.count ? fast[thirds] : "1/\(Int((1_000_000.0 / Double(v)).rounded()))" }
+        if -thirds < slow.count { return slow[-thirds] }
+        let seconds = Int((Double(v) / 1_000_000).rounded())
+        return seconds % 60 == 0 ? "\(seconds / 60)'" : "\(seconds)\""
+    }
+
+    public static func isoLabel(_ v: Int) -> String {
+        if v > 0 { return "\(v)" }
+        if v == -10 { return "AUTO" }
+        if (-4)...(-1) ~= v { return "AUTO \(-v)" }
+        if v <= -100 { return "AUTO \(-v)" }
+        return "\(v)"
+    }
+
+    public static func apertureLabel(_ v: Int) -> String {
+        if v == 0xFFFF { return "AUTO" }
+        if v <= 0 { return "f/--" }
+        if v % 100 == 0 { return "f/\(v / 100)" }
+        return String(format: "f/%.1f", Double(v) / 100)
+    }
+
+    public static func evLabel(_ v: Int) -> String {
+        let thirds = v / 10
+        if thirds == 0 { return "0" }
+        let sign = thirds > 0 ? "+" : "-"
+        let whole = abs(thirds) / 3, rest = abs(thirds) % 3
+        switch (whole, rest) {
+        case (_, 0): return "\(sign)\(whole)"
+        case (0, _): return "\(sign)\(rest)/3"
+        default: return "\(sign)\(whole) \(rest)/3"
+        }
+    }
+
+    public static func aeModeLabel(_ v: Int) -> String {
+        switch v {
+        case 1: return "M"
+        case 3: return "A"
+        case 4: return "S"
+        case 6: return "P"
+        default: return "\(v)"
+        }
+    }
+
+    public static func errorName(_ code: Int) -> String {
+        let names: [Int: String] = [
+            0x0000: "NOERR", 0x1001: "SEQUENCE", 0x1002: "PARAM", 0x1003: "INVALID_CAMERA",
+            0x1004: "LOADLIB", 0x1005: "UNSUPPORTED", 0x1006: "BUSY", 0x1007: "AF_TIMEOUT",
+            0x1008: "SHOOT_ERROR", 0x1009: "FRAME_FULL", 0x1010: "STANDBY", 0x1011: "NODRIVER",
+            0x1012: "NO_MODEL_MODULE", 0x1013: "API_NOTFOUND", 0x1014: "API_MISMATCH",
+            0x1015: "INVALID_USBMODE", 0x1016: "FORCEMODE_BUSY", 0x1017: "RUNNING_OTHER_FUNCTION",
+            0x2001: "COMMUNICATION", 0x2002: "TIMEOUT", 0x2003: "COMBINATION", 0x2004: "WRITEERROR",
+            0x2005: "CARDFULL", 0x3001: "HARDWARE", 0x9001: "INTERNAL", 0x9002: "MEMFULL", 0x9100: "UNKNOWN",
+        ]
+        return names[code] ?? String(format: "0x%04X", code)
+    }
+}

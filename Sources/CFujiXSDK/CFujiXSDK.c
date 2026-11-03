@@ -1,0 +1,100 @@
+#include "CFujiXSDK.h"
+#include <dlfcn.h>
+#include <stdio.h>
+#include <string.h>
+
+static void *lib;
+
+typedef long (*f_init)(void *);
+typedef long (*f_void)(void);
+typedef long (*f_detect)(long, char *, char *, long *);
+typedef long (*f_open)(char *, void **, long *, void *);
+typedef long (*f_h)(void *);
+typedef long (*f_err)(void *, long *, long *);
+typedef long (*f_devinfo)(void *, FXDeviceInformation *);
+typedef long (*f_hl)(void *, long);
+typedef long (*f_hp)(void *, long *);
+typedef long (*f_hpp)(void *, long *, long *);
+typedef long (*f_hppp)(void *, long *, long *, long *);
+typedef long (*f_hll)(void *, long, long);
+typedef long (*f_hlpp)(void *, long, long *, long *);
+typedef long (*f_imginfo)(void *, FXImageInformation *);
+typedef long (*f_readimg)(void *, unsigned char *, unsigned long);
+typedef long (*f_prop)(void *, long, long, ...);
+
+static f_init p_init; static f_void p_exit; static f_detect p_detect; static f_open p_open;
+static f_h p_close, p_delete; static f_err p_err; static f_devinfo p_devinfo;
+static f_hl p_prio, p_media, p_setae, p_setiso, p_setf, p_setev;
+static f_hpp p_capae, p_capiso, p_capev, p_getshut;
+static f_hp p_getae, p_getiso, p_getf, p_getev;
+static f_hppp p_capshut; static f_hll p_setshut; static f_hlpp p_capf, p_release;
+static f_imginfo p_imginfo; static f_readimg p_readimg; static f_prop p_set, p_get, p_cap;
+
+#define NEED(var, type, name) do { var = (type)dlsym(lib, name); \
+    if (!var) { snprintf(err, errlen, "symbol %s missing", name); dlclose(lib); lib = NULL; return -2; } } while (0)
+
+int fx_load(const char *dir, char *err, int errlen) {
+    if (lib) return 0;
+    char path[2048];
+    snprintf(path, sizeof path, "%s/XAPI.bundle/Contents/MacOS/XAPI", dir);
+    lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!lib) { snprintf(err, errlen, "%s", dlerror()); return -1; }
+    NEED(p_init, f_init, "XSDK_Init");           NEED(p_exit, f_void, "XSDK_Exit");
+    NEED(p_detect, f_detect, "XSDK_Detect");     NEED(p_open, f_open, "XSDK_OpenEx");
+    NEED(p_close, f_h, "XSDK_Close");            NEED(p_err, f_err, "XSDK_GetErrorNumber");
+    NEED(p_devinfo, f_devinfo, "XSDK_GetDeviceInfo");
+    NEED(p_prio, f_hl, "XSDK_SetPriorityMode");  NEED(p_media, f_hl, "XSDK_SetMediaRecord");
+    NEED(p_capae, f_hpp, "XSDK_CapAEMode");      NEED(p_getae, f_hp, "XSDK_GetAEMode");      NEED(p_setae, f_hl, "XSDK_SetAEMode");
+    NEED(p_capshut, f_hppp, "XSDK_CapShutterSpeed"); NEED(p_getshut, f_hpp, "XSDK_GetShutterSpeed"); NEED(p_setshut, f_hll, "XSDK_SetShutterSpeed");
+    NEED(p_capiso, f_hpp, "XSDK_CapSensitivity"); NEED(p_getiso, f_hp, "XSDK_GetSensitivity"); NEED(p_setiso, f_hl, "XSDK_SetSensitivity");
+    NEED(p_capf, f_hlpp, "XSDK_CapAperture");    NEED(p_getf, f_hp, "XSDK_GetAperture");    NEED(p_setf, f_hl, "XSDK_SetAperture");
+    NEED(p_capev, f_hpp, "XSDK_CapExposureBias"); NEED(p_getev, f_hp, "XSDK_GetExposureBias"); NEED(p_setev, f_hl, "XSDK_SetExposureBias");
+    NEED(p_release, f_hlpp, "XSDK_ReleaseEx");
+    NEED(p_imginfo, f_imginfo, "XSDK_ReadImageInfo"); NEED(p_readimg, f_readimg, "XSDK_ReadImage");
+    NEED(p_delete, f_h, "XSDK_DeleteImage");
+    NEED(p_set, f_prop, "XSDK_SetProp"); NEED(p_get, f_prop, "XSDK_GetProp"); NEED(p_cap, f_prop, "XSDK_CapProp");
+    return 0;
+}
+
+int fx_is_loaded(void) { return lib != NULL; }
+
+long fx_init(void) { return p_init(NULL); }
+long fx_exit(void) { return p_exit(); }
+long fx_detect(long kind, const char *ip, long *count) {
+    char ipbuf[64] = {0}, name[64] = {0};
+    if (ip) strncpy(ipbuf, ip, sizeof ipbuf - 1);
+    return p_detect(kind, ipbuf, name, count);
+}
+long fx_open_ex(const char *device, void **h, long *mode) {
+    char dev[64] = {0};
+    strncpy(dev, device, sizeof dev - 1);
+    return p_open(dev, h, mode, NULL);
+}
+long fx_close(void *h) { return p_close(h); }
+long fx_get_error(void *h, long *api, long *e) { return p_err(h, api, e); }
+long fx_get_device_info(void *h, FXDeviceInformation *i) { return p_devinfo(h, i); }
+long fx_set_priority_mode(void *h, long m) { return p_prio(h, m); }
+long fx_set_media_record(void *h, long m) { return p_media(h, m); }
+long fx_cap_ae_mode(void *h, long *n, long *l) { return p_capae(h, n, l); }
+long fx_get_ae_mode(void *h, long *v) { return p_getae(h, v); }
+long fx_set_ae_mode(void *h, long v) { return p_setae(h, v); }
+long fx_cap_shutter(void *h, long *n, long *l, long *b) { return p_capshut(h, n, l, b); }
+long fx_get_shutter(void *h, long *v, long *b) { return p_getshut(h, v, b); }
+long fx_set_shutter(void *h, long v, long b) { return p_setshut(h, v, b); }
+long fx_cap_sensitivity(void *h, long *n, long *l) { return p_capiso(h, n, l); }
+long fx_get_sensitivity(void *h, long *v) { return p_getiso(h, v); }
+long fx_set_sensitivity(void *h, long v) { return p_setiso(h, v); }
+long fx_cap_aperture(void *h, long z, long *n, long *l) { return p_capf(h, z, n, l); }
+long fx_get_aperture(void *h, long *v) { return p_getf(h, v); }
+long fx_set_aperture(void *h, long v) { return p_setf(h, v); }
+long fx_cap_exposure_bias(void *h, long *n, long *l) { return p_capev(h, n, l); }
+long fx_get_exposure_bias(void *h, long *v) { return p_getev(h, v); }
+long fx_set_exposure_bias(void *h, long v) { return p_setev(h, v); }
+long fx_release_ex(void *h, long m, long *s, long *a) { return p_release(h, m, s, a); }
+long fx_read_image_info(void *h, FXImageInformation *i) { return p_imginfo(h, i); }
+long fx_read_image(void *h, uint8_t *d, unsigned long n) { return p_readimg(h, d, n); }
+long fx_delete_image(void *h) { return p_delete(h); }
+long fx_set_prop0(void *h, long code) { return p_set(h, code, 0L); }
+long fx_set_prop1(void *h, long code, long p1) { return p_set(h, code, 1L, p1); }
+long fx_get_prop1(void *h, long code, long *p1) { return p_get(h, code, 1L, p1); }
+long fx_cap_prop2(void *h, long code, long *n, long *l) { return p_cap(h, code, 2L, n, l); }

@@ -5,6 +5,7 @@ import Foundation
 import CoreGraphics
 import CoreImage
 import FujiPTP
+import CFujiXSDK
 
 var failures = 0
 func check(_ name: String, _ actual: String, _ expected: String) {
@@ -1304,6 +1305,37 @@ check("pack keeps the upper 16 bits", FujiHelpers.packAFPoint(current: 0x4118050
 check("unpack colHigh", FujiHelpers.unpackAFPoint(0x04030806, order: .colHigh) == (3, 8, 6), true)
 check("unpack rowHigh", FujiHelpers.unpackAFPoint(0x04030806, order: .rowHigh) == (3, 6, 8), true)
 check("pack/unpack round trip", FujiHelpers.unpackAFPoint(FujiHelpers.packAFPoint(current: 0x04030806, col: 13, row: 9, order: .colHigh), order: .colHigh) == (3, 13, 9), true)
+
+
+// ====== FUJIFILM SDK bridge: value labels and struct layout (WT-01) ======
+// The SDK encodes exposure its own way (shutter in µs on a power-of-two
+// ladder, ISO negative for AUTO, F × 100, EV in tenths of a third). The C
+// bridge re-declares two pack(1) structures; their sizes must match the SDK.
+check("xsdk shutter 1\"", XSDKValues.shutterLabel(1000000), "1\"")
+check("xsdk shutter 30\"", XSDKValues.shutterLabel(32000000), "30\"")
+check("xsdk shutter 1/60", XSDKValues.shutterLabel(15625), "1/60")
+check("xsdk shutter 1/250", XSDKValues.shutterLabel(3906), "1/250")
+check("xsdk shutter 1/4000", XSDKValues.shutterLabel(244), "1/4000")
+check("xsdk shutter 1/8000", XSDKValues.shutterLabel(122), "1/8000")
+check("xsdk shutter BULB", XSDKValues.shutterLabel(-1), "BULB")
+check("xsdk EV +1", XSDKValues.evLabel(30), "+1")
+check("xsdk EV -2/3", XSDKValues.evLabel(-20), "-2/3")
+check("xsdk EV +1 1/3", XSDKValues.evLabel(40), "+1 1/3")
+check("xsdk EV 0", XSDKValues.evLabel(0), "0")
+check("xsdk ISO 100", XSDKValues.isoLabel(100), "100")
+check("xsdk ISO AUTO", XSDKValues.isoLabel(-10), "AUTO")
+check("xsdk ISO AUTO 400", XSDKValues.isoLabel(-400), "AUTO 400")
+check("xsdk ISO AUTO slot 2", XSDKValues.isoLabel(-2), "AUTO 2")
+check("xsdk F 2.8", XSDKValues.apertureLabel(280), "f/2.8")
+check("xsdk F 4", XSDKValues.apertureLabel(400), "f/4")
+check("xsdk F 11", XSDKValues.apertureLabel(1100), "f/11")
+check("xsdk F AUTO", XSDKValues.apertureLabel(0xFFFF), "AUTO")
+check("xsdk AE A", XSDKValues.aeModeLabel(3), "A")
+check("xsdk AE M", XSDKValues.aeModeLabel(1), "M")
+check("xsdk error COMMUNICATION", XSDKValues.errorName(0x2001), "COMMUNICATION")
+check("xsdk error BUSY", XSDKValues.errorName(0x1006), "BUSY")
+check("xsdk ImageInformation is 88 bytes", MemoryLayout<FXImageInformation>.size, 88)
+check("xsdk DeviceInformation is 1857 bytes", MemoryLayout<FXDeviceInformation>.size, 1857)
 
 if failures == 0 {
     print("\n=== all unit tests PASSED ===")

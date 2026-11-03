@@ -1,0 +1,90 @@
+// Thin C bridge to the FUJIFILM X/GFX Camera Control SDK (XAPI), loaded at
+// run time from a directory the user supplies. No SDK header or binary is part
+// of this repository: the prototypes and the two pack(1) structures below are
+// declared here from the published API reference, and the library is opened
+// with dlopen. The SDK's own Get/Set/CapProp entry points are C variadic
+// functions; on Apple arm64 variadic arguments travel on the stack, so they
+// must be called from C with the right prototype — never through a Swift or
+// ctypes cast of the function pointer. Every fx_* call below is fixed-arity.
+#ifndef CFUJIXSDK_H
+#define CFUJIXSDK_H
+
+#include <stdint.h>
+
+#pragma pack(push, 1)
+/// XSDK_ImageInformation (88 bytes).
+typedef struct {
+    char  strInternalName[32];
+    long  lFormat;
+    long  lDataSize;
+    long  lImagePixHeight;
+    long  lImagePixWidth;
+    long  lImageBitDepth;
+    long  lPreviewSize;
+    void *hImage;
+} FXImageInformation;
+
+/// XSDK_DeviceInformation (1857 bytes).
+typedef struct {
+    char    strVendor[256];
+    char    strManufacturer[256];
+    char    strProduct[256];
+    char    strFirmware[256];
+    char    strDeviceType[256];
+    char    strSerialNo[256];
+    char    strFramework[256];
+    uint8_t bDeviceId;
+    char    strDeviceName[32];
+    char    strYNo[32];
+} FXDeviceInformation;
+#pragma pack(pop)
+
+/// Opens <dir>/XAPI.bundle/Contents/MacOS/XAPI and resolves every entry point.
+/// Returns 0 on success; on failure writes a reason into err.
+int fx_load(const char *dir, char *err, int errlen);
+int fx_is_loaded(void);
+
+long fx_init(void);
+long fx_exit(void);
+long fx_detect(long interfaceKind, const char *ipAddress, long *count);
+long fx_open_ex(const char *device, void **handle, long *cameraMode);
+long fx_close(void *handle);
+long fx_get_error(void *handle, long *apiCode, long *errCode);
+long fx_get_device_info(void *handle, FXDeviceInformation *info);
+
+long fx_set_priority_mode(void *handle, long mode);
+long fx_set_media_record(void *handle, long mode);
+
+long fx_cap_ae_mode(void *handle, long *num, long *list);
+long fx_get_ae_mode(void *handle, long *value);
+long fx_set_ae_mode(void *handle, long value);
+
+long fx_cap_shutter(void *handle, long *num, long *list, long *bulbCapable);
+long fx_get_shutter(void *handle, long *value, long *bulb);
+long fx_set_shutter(void *handle, long value, long bulb);
+
+long fx_cap_sensitivity(void *handle, long *num, long *list);
+long fx_get_sensitivity(void *handle, long *value);
+long fx_set_sensitivity(void *handle, long value);
+
+long fx_cap_aperture(void *handle, long zoomPos, long *num, long *list);
+long fx_get_aperture(void *handle, long *value);
+long fx_set_aperture(void *handle, long value);
+
+long fx_cap_exposure_bias(void *handle, long *num, long *list);
+long fx_get_exposure_bias(void *handle, long *value);
+long fx_set_exposure_bias(void *handle, long value);
+
+long fx_release_ex(void *handle, long mode, long *shotOption, long *afStatus);
+long fx_read_image_info(void *handle, FXImageInformation *info);
+long fx_read_image(void *handle, uint8_t *data, unsigned long size);
+long fx_delete_image(void *handle);
+
+/// XSDK_SetProp(h, code, 0) / (h, code, 1, p1); XSDK_GetProp(h, code, 1, &p1);
+/// XSDK_CapProp(h, code, 2, &num, list).
+long fx_set_prop0(void *handle, long apiCode);
+long fx_set_prop1(void *handle, long apiCode, long p1);
+long fx_get_prop1(void *handle, long apiCode, long *p1);
+long fx_cap_prop2(void *handle, long apiCode, long *num, long *list);
+
+#endif

@@ -15,6 +15,10 @@ let package = Package(
     targets: [
         .target(name: "FujiKit"),
         .target(name: "FujiPTP"),
+        // Run-time bridge to the FUJIFILM Camera Control SDK. The SDK itself is
+        // not in the repository; it is dlopen'ed from a user-supplied folder.
+        .target(name: "CFujiXSDK"),
+        .target(name: "FujiXSDK", dependencies: ["CFujiXSDK", "FujiPTP"]),
         .systemLibrary(
             name: "CLibUSB",
             pkgConfig: nil,
@@ -33,10 +37,10 @@ let package = Package(
             dependencies: ["FujiPTP"]),
         .executableTarget(
             name: "fuji-unit-test",
-            dependencies: ["FujiPTP"]),
+            dependencies: ["FujiPTP", "CFujiXSDK"]),
         .executableTarget(
             name: "fuji-cli",
-            dependencies: ["FujiKit", "FujiPTP", "FujiUSBRaw"],
+            dependencies: ["FujiKit", "FujiPTP", "FujiUSBRaw", "FujiXSDK"],
             // macOS TCC reads NSBluetoothAlwaysUsageDescription from the
             // binary's __TEXT/__info_plist section when there is no bundle.
             // Without it the process is killed before CoreBluetooth even starts.
