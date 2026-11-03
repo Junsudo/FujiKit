@@ -19,11 +19,19 @@ BIN=$(swift build -c release --product FujiWirelessMac --show-bin-path)/FujiWire
 [ -f "$BIN" ] || { echo "build produced no binary at $BIN"; exit 1; }
 
 echo "2/4  Assembling ${BUNDLE}…"
+[ -d "$BUNDLE" ] && chmod -R u+w "$BUNDLE"
 rm -rf "$BUNDLE"
 mkdir -p "${BUNDLE}/Contents/MacOS" "${BUNDLE}/Contents/Resources"
 cp App/Info.plist "${BUNDLE}/Contents/Info.plist"
 cp "$BIN" "${BUNDLE}/Contents/MacOS/${APP_NAME}"
 chmod +x "${BUNDLE}/Contents/MacOS/${APP_NAME}"
+# FUJIFILM Camera Control SDK runtime (wireless/USB tether). The SDK's own
+# redistributable set, loaded at run time from Contents/Frameworks/XSDK.
+mkdir -p "${BUNDLE}/Contents/Frameworks"
+cp -R Vendor/FujiXSDK/macOS "${BUNDLE}/Contents/Frameworks/XSDK"
+# The SDK ships its files read-only; make the copy writable so the next
+# build's rm -rf and the re-sign below can replace it.
+chmod -R u+w "${BUNDLE}/Contents/Frameworks/XSDK"
 
 echo "3/4  Ad-hoc code-signing (Bluetooth/Wi-Fi/Location entitlements need a signed bundle)…"
 codesign --force --deep --sign - "${BUNDLE}"

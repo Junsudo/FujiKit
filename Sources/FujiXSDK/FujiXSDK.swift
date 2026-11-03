@@ -4,10 +4,10 @@ import FujiPTP
 
 /// Swift side of the FUJIFILM Camera Control SDK bridge.
 ///
-/// The SDK is not shipped with this project. `load(dir:)` opens it from a folder
-/// the user has on disk (the macOS redistributable: XAPI.bundle, FTLPTPIP.dylib
-/// and the FF00xxAPI.bundle model modules side by side). Every call blocks, so
-/// run them off the main thread; one camera handle at a time.
+/// The SDK's macOS redistributable set (XAPI.bundle, FTLPTPIP.dylib, the
+/// FF00xxAPI.bundle model modules, XSDK.DAT) lives in Vendor/FujiXSDK/macOS
+/// and is copied into the app by build-app.sh. Every call blocks, so run them
+/// off the main thread; one camera handle at a time.
 public enum FujiXSDK {
     public enum Interface {
         case wifiLocal
@@ -41,10 +41,16 @@ public enum FujiXSDK {
         }
     }
 
-    /// Where the SDK is looked for, in order.
+    /// Where the SDK is looked for, in order: an explicit override, the copy
+    /// build-app.sh puts inside the app, the copy vendored in this repository
+    /// (for fuji-cli run from .build), then the unpacked download.
     public static var searchPaths: [String] {
         var paths: [String] = []
         if let env = ProcessInfo.processInfo.environment["FUJI_XSDK_DIR"], !env.isEmpty { paths.append(env) }
+        if let frameworks = Bundle.main.privateFrameworksPath { paths.append(frameworks + "/XSDK") }
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        paths.append(repo.appendingPathComponent("Vendor/FujiXSDK/macOS").path)
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         paths.append(home + "/Library/Application Support/FujiWireless/XSDK")
         paths.append(home + "/Downloads/SDK13410/REDISTRIBUTABLES/macOS/SDK_13400")

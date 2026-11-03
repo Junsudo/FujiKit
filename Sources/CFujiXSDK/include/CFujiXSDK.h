@@ -1,8 +1,9 @@
-// Thin C bridge to the FUJIFILM X/GFX Camera Control SDK (XAPI), loaded at
-// run time from a directory the user supplies. No SDK header or binary is part
-// of this repository: the prototypes and the two pack(1) structures below are
-// declared here from the published API reference, and the library is opened
-// with dlopen. The SDK's own Get/Set/CapProp entry points are C variadic
+// Thin C bridge to the FUJIFILM X/GFX Camera Control SDK (XAPI), opened with
+// dlopen from Vendor/FujiXSDK/macOS (or the copy inside the app). The SDK's
+// headers are kept for reference in Vendor/FujiXSDK/HEADERS; only the
+// prototypes and the two pack(1) structures used here are declared below,
+// which keeps the Windows-only parts of XAPI.H out of the build. The SDK's own
+// Get/Set/CapProp entry points are C variadic
 // functions; on Apple arm64 variadic arguments travel on the stack, so they
 // must be called from C with the right prototype — never through a Swift or
 // ctypes cast of the function pointer. Every fx_* call below is fixed-arity.
