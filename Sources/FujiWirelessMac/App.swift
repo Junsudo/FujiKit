@@ -59,6 +59,14 @@ final class FujiAppDelegate: NSObject, NSApplicationDelegate {
 struct FujiWirelessMacApp: App {
     @NSApplicationDelegateAdaptor(FujiAppDelegate.self) private var appDelegate
     @StateObject private var permissions = PermissionsWarmup()
+
+    init() {
+        if let folder = ProcessInfo.processInfo.environment["FUJI_TETHER_RENDER"] {
+            MainActor.assumeIsolated { TetherRender.run(into: folder) }
+            exit(0)
+        }
+    }
+
     var body: some Scene {
         WindowGroup("Fuji Wireless") {
             RootView()
@@ -68,6 +76,8 @@ struct FujiWirelessMacApp: App {
         Window("Wireless Tether", id: "tether") {
             TetherView()
         }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1360, height: 860)
     }
 }
 
@@ -4776,6 +4786,7 @@ struct PropTilePicker: View {
 
 /// One way of reaching the camera on the idle screen.
 struct ConnectionCard: View {
+    let symbol: String
     let title: String
     let detail: String
     let action: String
@@ -4783,23 +4794,27 @@ struct ConnectionCard: View {
     let run: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline)
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 20, weight: .light))
+                .foregroundStyle(isDefault ? Color.accentColor : Color.secondary)
+                .frame(height: 26)
+            Text(title).font(.system(size: 14, weight: .semibold))
             Text(detail)
-                .font(.callout)
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
             if isDefault {
-                Button(action, action: run).keyboardShortcut(.defaultAction)
+                Button(action, action: run).keyboardShortcut(.defaultAction).controlSize(.large)
             } else {
-                Button(action, action: run)
+                Button(action, action: run).controlSize(.large)
             }
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(.textBackgroundColor).opacity(0.35)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08)))
     }
 }
 
@@ -5031,11 +5046,11 @@ struct RootView: View {
                     // diagnostic during protocol RE and no longer belong on
                     // the main UI.
                     HStack(alignment: .top, spacing: 12) {
-                        ConnectionCard(title: "Wireless Tether",
-                                       detail: "Every setting from this Mac and pictures sent here. Camera and Mac join one network, an iPhone hotspot is enough. Set the camera to WIRELESS TETHER SHOOTING FIXED first.",
+                        ConnectionCard(symbol: "camera.aperture", title: "Wireless Tether",
+                                       detail: "Full control and pictures sent to this Mac. Needs one shared network; an iPhone hotspot is enough.",
                                        action: "Open Tether…", isDefault: true) { openWindow(id: "tether") }
-                        ConnectionCard(title: "Quick Remote",
-                                       detail: "Bluetooth pairing and the camera's own Wi-Fi. Nothing to set up, with liveview, shutter, the card gallery and a limited set of controls.",
+                        ConnectionCard(symbol: "dot.radiowaves.left.and.right", title: "Quick Remote",
+                                       detail: "Bluetooth and the camera's own Wi-Fi. No setup, with liveview, shutter and the card gallery.",
                                        action: "Connect", isDefault: false) { session.connect(opcode: [0x04, 0x00]) }
                     }
                 case .ready:
