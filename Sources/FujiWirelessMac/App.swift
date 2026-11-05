@@ -5041,18 +5041,9 @@ struct RootView: View {
             HStack {
                 switch session.phase {
                 case .idle, .failed:
-                    // 0x0400 is the XApp opcode and the only value that has
-                    // ever worked. The wake / enumerate / opcode picker were
-                    // diagnostic during protocol RE and no longer belong on
-                    // the main UI.
-                    HStack(alignment: .top, spacing: 12) {
-                        ConnectionCard(symbol: "camera.aperture", title: "Wireless Tether",
-                                       detail: "Full control and pictures sent to this Mac. Needs one shared network; an iPhone hotspot is enough.",
-                                       action: "Open Tether…", isDefault: true) { openWindow(id: "tether") }
-                        ConnectionCard(symbol: "dot.radiowaves.left.and.right", title: "Quick Remote",
-                                       detail: "Bluetooth and the camera's own Wi-Fi. No setup, with liveview, shutter and the card gallery.",
-                                       action: "Connect", isDefault: false) { session.connect(opcode: [0x04, 0x00]) }
-                    }
+                    ConnectionCard(symbol: "camera.aperture", title: "Wireless Tether",
+                                   detail: "Full control and pictures sent to this Mac. Needs one shared network; an iPhone hotspot is enough.",
+                                   action: "Open Tether…", isDefault: true) { openWindow(id: "tether") }
                 case .ready:
                     Button("Close") { session.close() }
                 default:
