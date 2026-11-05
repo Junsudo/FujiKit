@@ -32,7 +32,6 @@ gives the access point its address.
 | `Sources/fuji-cli/` | `xsdk-probe`, the SDK from a terminal |
 | `Sources/fuji-unit-test/` | offline unit tests |
 | `App/`, `build-app.sh` | bundle definition, icon and build |
-| `NOTES-oss-harvest.md` | protocol facts mined from open source projects |
 | `CLAUDE.md` | working notes on the things that cost time to find |
 
 ## Check the look without a camera
