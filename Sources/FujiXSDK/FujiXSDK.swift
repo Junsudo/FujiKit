@@ -111,7 +111,7 @@ public final class XSDKCamera: @unchecked Sendable {
         public let deviceName: String
     }
 
-    public enum ImageKind: Equatable {
+    public enum ImageKind: Equatable, Sendable {
         case live, jpeg, raw, heif, other(Int)
         init(format: Int) {
             switch format & 0xFF {
@@ -253,21 +253,76 @@ public final class XSDKCamera: @unchecked Sendable {
     }
     public func stopLiveView() throws { try setProp(0x3302) }
 
+    public struct ImageInfo: Sendable {
+        public let kind: ImageKind
+        public let name: String
+        public let size: Int
+        public let previewSize: Int
+        public let width: Int
+        public let height: Int
+    }
+
+    /// What is at the top of the camera's buffer, without reading it.
+    public func peekImage() throws -> ImageInfo? {
+        var i = FXImageInformation()
+        try call("ReadImageInfo") { fx_read_image_info($0, &i) }
+        guard i.lFormat & 0xFF != 5, i.lDataSize > 0 else { return nil }   // 5 = none
+        let name = withUnsafeBytes(of: i.strInternalName) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return ImageInfo(kind: ImageKind(format: i.lFormat), name: name, size: i.lDataSize,
+                         previewSize: i.lPreviewSize, width: i.lImagePixWidth, height: i.lImagePixHeight)
+    }
+
+    /// Reads the image at the top of the buffer and removes it. Blocks every
+    /// other SDK call until the whole file has arrived.
+    public func readImage(size: Int) throws -> Data {
+        var data = Data(count: size)
+        try call("ReadImage") { h in
+            data.withUnsafeMutableBytes { fx_read_image(h, $0.bindMemory(to: UInt8.self).baseAddress, UInt(size)) }
+        }
+        return data
+    }
+
+    /// Low-resolution JPEG of the top image; the image stays in the buffer.
+    public func readPreview(size: Int) throws -> Data {
+        var data = Data(count: size)
+        try call("ReadPreview") { h in
+            data.withUnsafeMutableBytes { fx_read_preview(h, $0.bindMemory(to: UInt8.self).baseAddress, UInt(size)) }
+        }
+        return data
+    }
+
     /// Next image waiting in the camera's buffer — a liveview frame or a shot.
     /// Reading consumes it; nil when the buffer is empty.
     public func nextImage() throws -> (kind: ImageKind, name: String, data: Data)? {
-        var i = FXImageInformation()
-        try call("ReadImageInfo") { fx_read_image_info($0, &i) }
-        let format = i.lFormat & 0xFF
-        guard format != 5, i.lDataSize > 0 else { return nil }   // 5 = none
-        var data = Data(count: i.lDataSize)
-        let size = UInt(i.lDataSize)
-        try call("ReadImage") { h in
-            data.withUnsafeMutableBytes { fx_read_image(h, $0.bindMemory(to: UInt8.self).baseAddress, size) }
-        }
-        let name = withUnsafeBytes(of: i.strInternalName) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        return (ImageKind(format: i.lFormat), name, data)
+        guard let info = try peekImage() else { return nil }
+        return (info.kind, info.name, try readImage(size: info.size))
     }
+
+    /// Frames waiting in the camera's in-memory buffer.
+    public func bufferedFrames() throws -> Int {
+        var shot = 0, total = 0
+        try call("GetBufferCapacity") { fx_get_buffer_capacity($0, &shot, &total) }
+        return shot
+    }
+
+    public func mediaRecord() throws -> Int { try get("GetMediaRecord") { fx_get_media_record($0, $1) } }
+
+    /// Body battery as 0-100, nil when the camera reports something else.
+    public func batteryPercent() -> Int? {
+        var out = [Int](repeating: -1, count: 8)
+        guard (try? call("CheckBatteryInfo") { h in out.withUnsafeMutableBufferPointer { fx_get_battery(h, $0.baseAddress) } }) != nil else { return nil }
+        return (0...100).contains(out[4]) ? out[4] : nil
+    }
+
+    /// Frames that still fit on the card in slot 1.
+    public func cardFramesLeft() -> Int? {
+        var blank = 0, sectors = 0, size = 0, card = 0
+        guard (try? call("GetMediaCapacity") { fx_get_media_capacity($0, 1, &blank, &sectors, &size, &card) }) != nil else { return nil }
+        return blank
+    }
+
+    /// 1 searching, 2 focused, 3 failed, 4 idle.
+    public func afStatus() -> Int? { try? getProp(0x220A) }
     /// Drops the next waiting image without reading it.
     public func discardImage() throws { try call("DeleteImage") { fx_delete_image($0) } }
 

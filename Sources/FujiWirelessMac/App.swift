@@ -4774,6 +4774,35 @@ struct PropTilePicker: View {
     }
 }
 
+/// One way of reaching the camera on the idle screen.
+struct ConnectionCard: View {
+    let title: String
+    let detail: String
+    let action: String
+    let isDefault: Bool
+    let run: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline)
+            Text(detail)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if isDefault {
+                Button(action, action: run).keyboardShortcut(.defaultAction)
+            } else {
+                Button(action, action: run)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(.textBackgroundColor).opacity(0.35)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
+    }
+}
+
 /// One thumbnail tile in the gallery grid. Shows the JPEG if it has been
 /// fetched, otherwise a placeholder with the handle in hex. Whole cell is
 /// tappable to open the full-size preview; a corner checkbox toggles
@@ -5001,11 +5030,14 @@ struct RootView: View {
                     // ever worked. The wake / enumerate / opcode picker were
                     // diagnostic during protocol RE and no longer belong on
                     // the main UI.
-                    Button("Connect") {
-                        session.connect(opcode: [0x04, 0x00])
+                    HStack(alignment: .top, spacing: 12) {
+                        ConnectionCard(title: "Wireless Tether",
+                                       detail: "Every setting from this Mac and pictures sent here. Camera and Mac join one network, an iPhone hotspot is enough. Set the camera to WIRELESS TETHER SHOOTING FIXED first.",
+                                       action: "Open Tether…", isDefault: true) { openWindow(id: "tether") }
+                        ConnectionCard(title: "Quick Remote",
+                                       detail: "Bluetooth pairing and the camera's own Wi-Fi. Nothing to set up, with liveview, shutter, the card gallery and a limited set of controls.",
+                                       action: "Connect", isDefault: false) { session.connect(opcode: [0x04, 0x00]) }
                     }
-                    .keyboardShortcut(.defaultAction)
-                    Button("Wireless Tether…") { openWindow(id: "tether") }
                 case .ready:
                     Button("Close") { session.close() }
                 default:
@@ -6151,6 +6183,7 @@ struct AFBoxOverlay: View {
     /// 1-based (col, row) on a cols×rows point grid — the 0xD17C coordinates.
     let point: (col: Int, row: Int, cols: Int, rows: Int)
     let size: Int
+    var color: Color = .yellow
     /// The aspect-fit rect of the displayed frame — NOT the whole view.
     /// Drawing against the whole view offset the box by the letterbox
     /// bar width ("yellow box lands nowhere near the click").
@@ -6164,7 +6197,7 @@ struct AFBoxOverlay: View {
         // roughly 1.5..4.5 grid cells.
         let side: CGFloat = colWidth * (0.75 + 0.75 * CGFloat(size))
         Rectangle()
-            .stroke(Color.yellow, lineWidth: 2)
+            .stroke(color, lineWidth: 2)
             .frame(width: side, height: side)
             .position(x: cx, y: cy)
             .allowsHitTesting(false)

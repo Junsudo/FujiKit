@@ -29,6 +29,7 @@ static f_hpp p_capae, p_capiso, p_capev, p_getshut;
 static f_hp p_getae, p_getiso, p_getf, p_getev;
 static f_hppp p_capshut; static f_hll p_setshut; static f_hlpp p_capf, p_release;
 static f_hpp p_capwb, p_capdr; static f_hp p_getwb, p_getdr; static f_hl p_setwb, p_setdr;
+static f_readimg p_readprev; static f_hpp p_buffer; static f_hp p_getmedia;
 static f_imginfo p_imginfo; static f_readimg p_readimg; static f_prop p_set, p_get, p_cap;
 
 #define NEED(var, type, name) do { var = (type)dlsym(lib, name); \
@@ -55,6 +56,9 @@ int fx_load(const char *dir, char *err, int errlen) {
     NEED(p_release, f_hlpp, "XSDK_ReleaseEx");
     NEED(p_imginfo, f_imginfo, "XSDK_ReadImageInfo"); NEED(p_readimg, f_readimg, "XSDK_ReadImage");
     NEED(p_delete, f_h, "XSDK_DeleteImage");
+    NEED(p_readprev, f_readimg, "XSDK_ReadPreview");
+    NEED(p_buffer, f_hpp, "XSDK_GetBufferCapacity");
+    NEED(p_getmedia, f_hp, "XSDK_GetMediaRecord");
     NEED(p_set, f_prop, "XSDK_SetProp"); NEED(p_get, f_prop, "XSDK_GetProp"); NEED(p_cap, f_prop, "XSDK_CapProp");
     return 0;
 }
@@ -107,6 +111,15 @@ long fx_release_ex(void *h, long m, long *s, long *a) { return p_release(h, m, s
 long fx_read_image_info(void *h, FXImageInformation *i) { return p_imginfo(h, i); }
 long fx_read_image(void *h, uint8_t *d, unsigned long n) { return p_readimg(h, d, n); }
 long fx_delete_image(void *h) { return p_delete(h); }
+long fx_read_preview(void *h, uint8_t *d, unsigned long n) { return p_readprev(h, d, n); }
+long fx_get_buffer_capacity(void *h, long *a, long *b) { return p_buffer(h, a, b); }
+long fx_get_media_record(void *h, long *m) { return p_getmedia(h, m); }
+long fx_get_battery(void *h, long o[8]) {
+    return p_get(h, 0x4055L, 8L, &o[0], &o[1], &o[2], &o[3], &o[4], &o[5], &o[6], &o[7]);
+}
+long fx_get_media_capacity(void *h, long slot, long *blank, long *sectors, long *size, long *card) {
+    return p_get(h, 0x4068L, 5L, slot, blank, sectors, size, card);
+}
 long fx_set_prop0(void *h, long code) { return p_set(h, code, 0L); }
 long fx_set_prop1(void *h, long code, long p1) { return p_set(h, code, 1L, p1); }
 long fx_get_prop1(void *h, long code, long *p1) { return p_get(h, code, 1L, p1); }

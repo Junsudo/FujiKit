@@ -90,6 +90,16 @@ long fx_set_focus_area(void *handle, long direction, long h, long v, long size);
 long fx_release_ex(void *handle, long mode, long *shotOption, long *afStatus);
 long fx_read_image_info(void *handle, FXImageInformation *info);
 long fx_read_image(void *handle, uint8_t *data, unsigned long size);
+/// Low-resolution JPEG of the image at the top of the queue; the image stays
+/// in the queue. Available when lPreviewSize is non-zero.
+long fx_read_preview(void *handle, uint8_t *data, unsigned long size);
+long fx_get_buffer_capacity(void *handle, long *shootFrames, long *totalFrames);
+long fx_get_media_record(void *handle, long *mode);
+/// XSDK_GetProp(h, 0x4055, 8, ...): body, body 2, grip, grip 2 level, then the
+/// same four as 0-100 ratios.
+long fx_get_battery(void *handle, long out[8]);
+/// XSDK_GetProp(h, 0x4068, 5, slot, &blankFrames, &sectors, &sectorSize, &cardSize).
+long fx_get_media_capacity(void *handle, long slot, long *blankFrames, long *sectors, long *sectorSize, long *cardSize);
 long fx_delete_image(void *handle);
 
 /// XSDK_SetProp(h, code, 0) / (h, code, 1, p1); XSDK_GetProp(h, code, 1, &p1);
