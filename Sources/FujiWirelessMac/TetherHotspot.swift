@@ -166,10 +166,24 @@ final class TetherHotspot: ObservableObject {
             let channel = wifi.supportedWLANChannels()?.first {
                 $0.channelNumber == 6 && $0.channelBand == .band2GHz && $0.channelWidth == .width20MHz
             }
-            var error: NSError?
-            let started = start(wifi, selector, Data(name.utf8) as NSData, UInt(CWSecurity.wpa2Personal.rawValue),
-                                channel, password as NSString, &error)
-            return started ? nil : (error?.localizedDescription ?? "macOS refused host AP mode.")
+            // The security argument is not CWSecurity: 4 is refused with
+            // EINVAL as an invalid type. The older CWSecurityMode numbers have
+            // WPA2-PSK at 3. Nothing documents it, so the value that works is
+            // found here and remembered; a wrong one fails at once.
+            let defaults = UserDefaults.standard
+            let known = defaults.object(forKey: "tether.apSecurity") as? Int
+            var last = "macOS refused host AP mode."
+            for security in (known.map { [$0] } ?? []) + [3, 2, 5, 11, 12] {
+                var error: NSError?
+                if start(wifi, selector, Data(name.utf8) as NSData, UInt(security), channel, password as NSString, &error) {
+                    defaults.set(security, forKey: "tether.apSecurity")
+                    return nil
+                }
+                NSLog("host AP security %d refused: %@", security, error?.localizedDescription ?? "no error")
+                last = error?.localizedDescription ?? last
+                guard error?.domain == NSPOSIXErrorDomain, error?.code == Int(EINVAL) else { break }
+            }
+            return last
         }.value
     }
 
