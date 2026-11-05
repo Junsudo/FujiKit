@@ -28,10 +28,8 @@ gives the access point its address.
 | `Sources/FujiWirelessMac/` | the SwiftUI app: tether session, screens, hotspot, menus |
 | `Sources/FujiXSDK/`, `Sources/CFujiXSDK/` | bridge to the FUJIFILM SDK; variadic SDK calls go through C |
 | `Vendor/FujiXSDK/` | the SDK runtime and headers |
-| `Sources/FujiPTP/` | USB PTP, property tables, value labels, DHCP, saved shot names |
-| `Sources/FujiUSBRaw/` | raw USB PTP via libusb |
-| `Sources/FujiKit/` | Bluetooth client, used by the CLI |
-| `Sources/fuji-cli/` | the CLI (`usb-*`, `xsdk-probe`, Bluetooth commands) |
+| `Sources/FujiPTP/` | PTP encoding, property tables, value labels, DHCP, saved shot names |
+| `Sources/fuji-cli/` | `xsdk-probe`, the SDK from a terminal |
 | `Sources/fuji-unit-test/` | offline unit tests |
 | `App/`, `build-app.sh` | bundle definition, icon and build |
 | `NOTES-oss-harvest.md` | protocol facts mined from open source projects |
