@@ -31,7 +31,7 @@ let package = Package(
             ]),
         .executableTarget(
             name: "FujiWirelessMac",
-            dependencies: ["FujiKit", "FujiPTP"]),
+            dependencies: ["FujiKit", "FujiPTP", "FujiXSDK"]),
         .executableTarget(
             name: "fuji-mock-test",
             dependencies: ["FujiPTP"]),

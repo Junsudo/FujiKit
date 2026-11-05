@@ -70,6 +70,64 @@ public enum XSDKValues {
         }
     }
 
+    public static func filmLabel(_ v: Int) -> String {
+        let names: [Int: String] = [
+            1: "PROVIA", 2: "Velvia", 3: "ASTIA", 4: "PRO Neg. Hi", 5: "PRO Neg. Std",
+            6: "Monochrome", 7: "Mono + Ye", 8: "Mono + R", 9: "Mono + G", 10: "Sepia",
+            11: "Classic Chrome", 12: "ACROS", 13: "ACROS + Ye", 14: "ACROS + R", 15: "ACROS + G",
+            16: "ETERNA", 17: "Classic Neg.", 18: "Bleach Bypass", 19: "Nostalgic Neg.", 20: "REALA ACE",
+            0x8000: "Auto",
+        ]
+        return names[v] ?? "\(v)"
+    }
+
+    public static func wbLabel(_ v: Int) -> String {
+        let names: [Int: String] = [
+            0x0002: "Auto", 0x8020: "Auto White", 0x8021: "Auto Ambience", 0x0004: "Daylight",
+            0x0006: "Incandescent", 0x0008: "Underwater", 0x8001: "Fluorescent 1", 0x8002: "Fluorescent 2",
+            0x8003: "Fluorescent 3", 0x8006: "Shade", 0x8007: "Kelvin", 0x8008: "Custom 1",
+            0x8009: "Custom 2", 0x800A: "Custom 3", 0x800B: "Custom 4", 0x800C: "Custom 5",
+        ]
+        return names[v] ?? String(format: "0x%04X", v)
+    }
+
+    public static func dynamicRangeLabel(_ v: Int) -> String { v == 0xFFFF ? "AUTO" : "DR\(v)" }
+
+    public static func qualityLabel(_ v: Int) -> String {
+        FujiPropertyValues.imageQuality[Int64(v)] ?? "\(v)"
+    }
+
+    /// Settings the SDK counts in tens (sharpness, colour, clarity): 20 → +2.
+    public static func tensLabel(_ v: Int) -> String {
+        v == 0 ? "0" : (v > 0 ? "+" : "") + "\(v / 10)"
+    }
+
+    /// Highlight and shadow tone also have half steps: 15 → +1.5.
+    public static func toneLabel(_ v: Int) -> String {
+        if v % 10 == 0 { return tensLabel(v) }
+        return String(format: "%+.1f", Double(v) / 10)
+    }
+
+    public static func noiseReductionLabel(_ v: Int) -> String {
+        let names: [Int: String] = [0x5000: "+4", 0x6000: "+3", 0x0000: "+2", 0x1000: "+1", 0x2000: "0",
+                                    0x3000: "-1", 0x4000: "-2", 0x7000: "-3", 0x8000: "-4"]
+        return names[v] ?? "\(v)"
+    }
+
+    public static func grainLabel(_ v: Int) -> String {
+        let names: [Int: String] = [1: "Off", 2: "Weak small", 3: "Strong small", 4: "Weak large", 5: "Strong large", 7: "Off"]
+        return names[v] ?? "\(v)"
+    }
+
+    /// Off / Weak / Strong settings: colour chrome, chrome blue, smooth skin.
+    public static func effectLabel(_ v: Int) -> String {
+        [1: "Off", 2: "Weak", 3: "Strong"][v] ?? "\(v)"
+    }
+
+    public static func focusModeLabel(_ v: Int) -> String {
+        [0x0001: "MF", 0x8001: "AF-S", 0x8002: "AF-C"][v] ?? "\(v)"
+    }
+
     public static func errorName(_ code: Int) -> String {
         let names: [Int: String] = [
             0x0000: "NOERR", 0x1001: "SEQUENCE", 0x1002: "PARAM", 0x1003: "INVALID_CAMERA",

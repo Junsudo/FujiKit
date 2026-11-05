@@ -28,6 +28,7 @@ static f_hl p_prio, p_media, p_setae, p_setiso, p_setf, p_setev;
 static f_hpp p_capae, p_capiso, p_capev, p_getshut;
 static f_hp p_getae, p_getiso, p_getf, p_getev;
 static f_hppp p_capshut; static f_hll p_setshut; static f_hlpp p_capf, p_release;
+static f_hpp p_capwb, p_capdr; static f_hp p_getwb, p_getdr; static f_hl p_setwb, p_setdr;
 static f_imginfo p_imginfo; static f_readimg p_readimg; static f_prop p_set, p_get, p_cap;
 
 #define NEED(var, type, name) do { var = (type)dlsym(lib, name); \
@@ -49,6 +50,8 @@ int fx_load(const char *dir, char *err, int errlen) {
     NEED(p_capiso, f_hpp, "XSDK_CapSensitivity"); NEED(p_getiso, f_hp, "XSDK_GetSensitivity"); NEED(p_setiso, f_hl, "XSDK_SetSensitivity");
     NEED(p_capf, f_hlpp, "XSDK_CapAperture");    NEED(p_getf, f_hp, "XSDK_GetAperture");    NEED(p_setf, f_hl, "XSDK_SetAperture");
     NEED(p_capev, f_hpp, "XSDK_CapExposureBias"); NEED(p_getev, f_hp, "XSDK_GetExposureBias"); NEED(p_setev, f_hl, "XSDK_SetExposureBias");
+    NEED(p_capwb, f_hpp, "XSDK_CapWBMode");      NEED(p_getwb, f_hp, "XSDK_GetWBMode");      NEED(p_setwb, f_hl, "XSDK_SetWBMode");
+    NEED(p_capdr, f_hpp, "XSDK_CapDynamicRange"); NEED(p_getdr, f_hp, "XSDK_GetDynamicRange"); NEED(p_setdr, f_hl, "XSDK_SetDynamicRange");
     NEED(p_release, f_hlpp, "XSDK_ReleaseEx");
     NEED(p_imginfo, f_imginfo, "XSDK_ReadImageInfo"); NEED(p_readimg, f_readimg, "XSDK_ReadImage");
     NEED(p_delete, f_h, "XSDK_DeleteImage");
@@ -90,6 +93,16 @@ long fx_set_aperture(void *h, long v) { return p_setf(h, v); }
 long fx_cap_exposure_bias(void *h, long *n, long *l) { return p_capev(h, n, l); }
 long fx_get_exposure_bias(void *h, long *v) { return p_getev(h, v); }
 long fx_set_exposure_bias(void *h, long v) { return p_setev(h, v); }
+long fx_cap_wb(void *h, long *n, long *l) { return p_capwb(h, n, l); }
+long fx_get_wb(void *h, long *v) { return p_getwb(h, v); }
+long fx_set_wb(void *h, long v) { return p_setwb(h, v); }
+long fx_cap_dynamic_range(void *h, long *n, long *l) { return p_capdr(h, n, l); }
+long fx_get_dynamic_range(void *h, long *v) { return p_getdr(h, v); }
+long fx_set_dynamic_range(void *h, long v) { return p_setdr(h, v); }
+long fx_set_focus_area(void *h, long direction, long x, long y, long size) {
+    long area[3] = { x, y, size };   // SDK_FocusArea, pack(1): three longs
+    return p_set(h, 0x2205L, 2L, direction, area);
+}
 long fx_release_ex(void *h, long m, long *s, long *a) { return p_release(h, m, s, a); }
 long fx_read_image_info(void *h, FXImageInformation *i) { return p_imginfo(h, i); }
 long fx_read_image(void *h, uint8_t *d, unsigned long n) { return p_readimg(h, d, n); }

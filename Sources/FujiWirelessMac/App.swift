@@ -65,6 +65,9 @@ struct FujiWirelessMacApp: App {
                 .frame(minWidth: 620, minHeight: 480)
                 .task { permissions.run() }
         }
+        Window("Wireless Tether", id: "tether") {
+            TetherView()
+        }
     }
 }
 
@@ -4860,6 +4863,7 @@ struct PreviewSheet: View {
 }
 
 struct RootView: View {
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var session = Session()
     @State private var slot = 7
     @State private var filmSimulation = 20 // REALA ACE
@@ -5001,6 +5005,7 @@ struct RootView: View {
                         session.connect(opcode: [0x04, 0x00])
                     }
                     .keyboardShortcut(.defaultAction)
+                    Button("Wireless Tether…") { openWindow(id: "tether") }
                 case .ready:
                     Button("Close") { session.close() }
                 default:

@@ -102,7 +102,7 @@ public enum FujiXSDK {
 }
 
 /// One open camera session.
-public final class XSDKCamera {
+public final class XSDKCamera: @unchecked Sendable {
     public struct Info {
         public let product: String
         public let firmware: String
@@ -222,6 +222,19 @@ public final class XSDKCamera {
     public func ev() throws -> Int { try get("GetExposureBias") { fx_get_exposure_bias($0, $1) } }
     public func setEV(_ v: Int) throws { try call("SetExposureBias") { fx_set_exposure_bias($0, v) } }
 
+    public func capWB() throws -> [Int] { try list("CapWBMode") { fx_cap_wb($0, $1, $2) } }
+    public func wb() throws -> Int { try get("GetWBMode") { fx_get_wb($0, $1) } }
+    public func setWB(_ v: Int) throws { try call("SetWBMode") { fx_set_wb($0, v) } }
+
+    public func capDynamicRange() throws -> [Int] { try list("CapDynamicRange") { fx_cap_dynamic_range($0, $1, $2) } }
+    public func dynamicRange() throws -> Int { try get("GetDynamicRange") { fx_get_dynamic_range($0, $1) } }
+    public func setDynamicRange(_ v: Int) throws { try call("SetDynamicRange") { fx_set_dynamic_range($0, v) } }
+
+    /// Moves the AF frame: h and v in -3…3 (right and up are positive), size 1…5.
+    public func setFocusArea(h: Int, v: Int, size: Int) throws {
+        try call("SetFocusArea") { fx_set_focus_area($0, 1, h, v, size) }   // 1 = camera level
+    }
+
     // MARK: Generic API codes (model-dependent functions, e.g. film simulation)
 
     public func setProp(_ apiCode: Int) throws { try call(String(format: "SetProp 0x%04X", apiCode)) { fx_set_prop0($0, apiCode) } }
@@ -258,6 +271,14 @@ public final class XSDKCamera {
     /// Drops the next waiting image without reading it.
     public func discardImage() throws { try call("DeleteImage") { fx_delete_image($0) } }
 
+    /// Half press (S1) on or off. Returns the AF status the SDK reports.
+    @discardableResult
+    public func halfPress(_ on: Bool) throws -> Int {
+        var opt = 0, af = 0
+        try call("ReleaseEx S1") { fx_release_ex($0, on ? 0x0001_0000 : 0x1, &opt, &af) }
+        return af
+    }
+
     /// Full press: S1 on, S2 on, S2 off, S1 off. Returns the AF status the SDK reports.
     @discardableResult
     public func release() throws -> Int {
@@ -265,4 +286,55 @@ public final class XSDKCamera {
         try call("ReleaseEx") { fx_release_ex($0, 0x0001_0000 | 0x0002_0000 | 0x2 | 0x1, &opt, &af) }
         return af
     }
+}
+
+
+/// One adjustable camera setting: how to ask what is allowed right now, read
+/// it, write it, and show it. The tether screen is built from this table.
+public struct XSDKControl: Identifiable, @unchecked Sendable {
+    public enum Group { case exposure, look }
+    public let id: String
+    public let title: String
+    public let group: Group
+    public let cap: (XSDKCamera) throws -> [Int]
+    public let read: (XSDKCamera) throws -> Int
+    public let write: (XSDKCamera, Int) throws -> Void
+    public let label: (Int) -> String
+
+    private static func prop(_ id: String, _ title: String, cap: Int, set: Int, get: Int,
+                             group: Group = .look, label: @escaping (Int) -> String) -> XSDKControl {
+        XSDKControl(id: id, title: title, group: group,
+                    cap: { try $0.capProp(cap) }, read: { try $0.getProp(get) },
+                    write: { try $0.setProp(set, $1) }, label: label)
+    }
+
+    public static let all: [XSDKControl] = [
+        XSDKControl(id: "ae", title: "MODE", group: .exposure, cap: { try $0.capAEMode() }, read: { try $0.aeMode() },
+                    write: { try $0.setAEMode($1) }, label: XSDKValues.aeModeLabel),
+        XSDKControl(id: "shutter", title: "SHUTTER", group: .exposure, cap: { try $0.capShutter() }, read: { try $0.shutter() },
+                    write: { try $0.setShutter($1) }, label: XSDKValues.shutterLabel),
+        XSDKControl(id: "aperture", title: "APERTURE", group: .exposure, cap: { try $0.capAperture() }, read: { try $0.aperture() },
+                    write: { try $0.setAperture($1) }, label: XSDKValues.apertureLabel),
+        XSDKControl(id: "iso", title: "ISO", group: .exposure, cap: { try $0.capISO() }, read: { try $0.iso() },
+                    write: { try $0.setISO($1) }, label: XSDKValues.isoLabel),
+        XSDKControl(id: "ev", title: "EV", group: .exposure, cap: { try $0.capEV() }, read: { try $0.ev() },
+                    write: { try $0.setEV($1) }, label: XSDKValues.evLabel),
+        XSDKControl(id: "wb", title: "WB", group: .exposure, cap: { try $0.capWB() }, read: { try $0.wb() },
+                    write: { try $0.setWB($1) }, label: XSDKValues.wbLabel),
+        XSDKControl(id: "dr", title: "DR", group: .exposure, cap: { try $0.capDynamicRange() }, read: { try $0.dynamicRange() },
+                    write: { try $0.setDynamicRange($1) }, label: XSDKValues.dynamicRangeLabel),
+        prop("focus", "FOCUS", cap: 0x2209, set: 0x2201, get: 0x2202, group: .exposure, label: XSDKValues.focusModeLabel),
+        prop("film", "FILM SIM", cap: 0x2183, set: 0x2121, get: 0x2122, label: XSDKValues.filmLabel),
+        prop("quality", "QUALITY", cap: 0x2185, set: 0x2129, get: 0x2130, label: XSDKValues.qualityLabel),
+        prop("highlight", "HIGHLIGHT", cap: 0x2188, set: 0x2141, get: 0x2142, label: XSDKValues.toneLabel),
+        prop("shadow", "SHADOW", cap: 0x2189, set: 0x2143, get: 0x2144, label: XSDKValues.toneLabel),
+        prop("color", "COLOR", cap: 0x2182, set: 0x2105, get: 0x2106, label: XSDKValues.tensLabel),
+        prop("sharpness", "SHARP", cap: 0x2181, set: 0x2103, get: 0x2104, label: XSDKValues.tensLabel),
+        prop("clarity", "CLARITY", cap: 0x2197, set: 0x216C, get: 0x216D, label: XSDKValues.tensLabel),
+        prop("nr", "NR", cap: 0x2186, set: 0x2131, get: 0x2132, label: XSDKValues.noiseReductionLabel),
+        prop("grain", "GRAIN", cap: 0x2190, set: 0x2152, get: 0x2153, label: XSDKValues.grainLabel),
+        prop("chrome", "CHROME", cap: 0x2191, set: 0x2154, get: 0x2155, label: XSDKValues.effectLabel),
+        prop("chromeblue", "CHROME BLUE", cap: 0x2195, set: 0x2168, get: 0x2169, label: XSDKValues.effectLabel),
+        prop("skin", "SKIN", cap: 0x2194, set: 0x2162, get: 0x2163, label: XSDKValues.effectLabel),
+    ]
 }

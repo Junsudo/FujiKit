@@ -76,6 +76,17 @@ long fx_cap_exposure_bias(void *handle, long *num, long *list);
 long fx_get_exposure_bias(void *handle, long *value);
 long fx_set_exposure_bias(void *handle, long value);
 
+long fx_cap_wb(void *handle, long *num, long *list);
+long fx_get_wb(void *handle, long *value);
+long fx_set_wb(void *handle, long value);
+
+long fx_cap_dynamic_range(void *handle, long *num, long *list);
+long fx_get_dynamic_range(void *handle, long *value);
+long fx_set_dynamic_range(void *handle, long value);
+
+/// XSDK_SetProp(h, 0x2205, 2, direction, &SDK_FocusArea{h, v, size}).
+long fx_set_focus_area(void *handle, long direction, long h, long v, long size);
+
 long fx_release_ex(void *handle, long mode, long *shotOption, long *afStatus);
 long fx_read_image_info(void *handle, FXImageInformation *info);
 long fx_read_image(void *handle, uint8_t *data, unsigned long size);
