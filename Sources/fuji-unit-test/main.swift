@@ -1257,6 +1257,28 @@ check("event unknown width = UINT32 like parse902B", FujiPTPClient.decodeEventVa
 check("shots remaining is a plain grouped number", FujiPropertyValues.label(code: 0xD229, value: 1234) ?? "", "1,234")
 
 
+// ====== DHCP for the Mac's own access point ======
+func dhcpRequest(kind: UInt8, mac: [UInt8]) -> Data {
+    var p = [UInt8](repeating: 0, count: 236)
+    p[0] = 1; p[1] = 1; p[2] = 6
+    p.replaceSubrange(4..<8, with: [0xDE, 0xAD, 0xBE, 0xEF])
+    p.replaceSubrange(28..<34, with: mac)
+    return Data(p + [0x63, 0x82, 0x53, 0x63, 12, 3, 71, 70, 88, 53, 1, kind, 255])
+}
+let dhcpServer: [UInt8] = [192, 168, 77, 1]
+let dhcpMAC: [UInt8] = [0x00, 0x26, 0x73, 0x41, 0xE2, 0x01]
+let offer = FujiDHCP.reply(to: dhcpRequest(kind: 1, mac: dhcpMAC), server: dhcpServer)
+let ack = FujiDHCP.reply(to: dhcpRequest(kind: 3, mac: dhcpMAC), server: dhcpServer)
+check("DHCP DISCOVER is offered", offer.map { [UInt8]($0.data)[242] }, 2)
+check("DHCP REQUEST is acknowledged", ack.map { [UInt8]($0.data)[242] }, 5)
+check("DHCP offer and ack give one address", offer?.client == ack?.client, true)
+check("DHCP keeps the transaction id", offer.map { Array([UInt8]($0.data)[4..<8]) }, [0xDE, 0xAD, 0xBE, 0xEF])
+check("DHCP address is yiaddr and on the subnet", offer.map { Array([UInt8]($0.data)[16..<19]) }, [192, 168, 77])
+check("DHCP address is never the gateway", (offer?.client[3] ?? 0) >= 10, true)
+check("DHCP ignores RELEASE", FujiDHCP.reply(to: dhcpRequest(kind: 7, mac: dhcpMAC), server: dhcpServer) == nil, true)
+check("DHCP ignores a short packet", FujiDHCP.reply(to: Data([1, 1, 6]), server: dhcpServer) == nil, true)
+
+
 // ====== AF point over 0xD17C (AP-01) ======
 // The camera advertises 0xD17C rw; its low bytes track the AF frame
 // (0x04030806 = grid 3 (13×9), col 8, row 6). Taps must map to 1-based

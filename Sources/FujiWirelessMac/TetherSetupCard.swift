@@ -16,7 +16,7 @@ struct TetherSetupCard: View {
             panel
             if hotspot.status == .ready {
                 VStack(alignment: .leading, spacing: 0) {
-                    step(1, "Join \u{201C}\(network)\u{201D}", "Camera: Network Setting ▸ Access Point Setting")
+                    step(1, "Join \u{201C}\(network)\u{201D}", "Camera: Network Setting ▸ Access Point Setting, with the password above")
                     Rectangle().fill(TetherTheme.line).frame(height: 1).padding(.leading, 36)
                     step(2, "Turn on tethering", "Camera: Connection Mode ▸ Wireless Tether Shooting Fixed")
                     Rectangle().fill(TetherTheme.line).frame(height: 1).padding(.leading, 36)
@@ -55,19 +55,9 @@ struct TetherSetupCard: View {
                 }
                 .padding(.bottom, 10)
                 value("Network", hotspot.name ?? "Name unavailable")
-                if hotspot.isOwn {
-                    HStack {
-                        Text("Password").font(.system(size: 12)).foregroundStyle(TetherTheme.text3)
-                        Spacer()
-                        TextField("Enter once to keep it here", text: $hotspot.password)
-                            .textFieldStyle(.plain)
-                            .multilineTextAlignment(.trailing)
-                            .font(.system(size: 14, weight: .medium, design: .monospaced))
-                            .foregroundStyle(TetherTheme.text)
-                    }
-                    .frame(height: 28)
-                }
+                if hotspot.isOwn { value("Password", hotspot.password, mono: true) }
                 value("Mac IP", hotspot.ip ?? "–", mono: true)
+                if hotspot.isOwn { value("Camera IP", hotspot.cameraIP ?? "Not joined yet", mono: hotspot.cameraIP != nil) }
             }
             .padding(14)
             .background(RoundedRectangle(cornerRadius: 10).fill(TetherTheme.raised.opacity(0.55)))
@@ -75,7 +65,7 @@ struct TetherSetupCard: View {
             message(spinner: true, "Checking the network", "")
         case .starting:
             message(spinner: true, "Turning on the Mac hotspot",
-                    "macOS will ask for your password. Wi-Fi leaves its current network while the hotspot is on.")
+                    "macOS asks for your password the first time. Wi-Fi leaves its current network until the hotspot is off.")
         case .off:
             message(spinner: false, "Hotspot is off", "The camera needs a network to join. The Mac can raise its own.")
             actions
@@ -86,12 +76,7 @@ struct TetherSetupCard: View {
     }
 
     private var actions: some View {
-        VStack(spacing: 10) {
-            Button("Turn On Hotspot") { hotspot.start() }.buttonStyle(PrimaryButtonStyle())
-            Button("Open Sharing Settings") { hotspot.openSettings() }
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .medium)).foregroundStyle(TetherTheme.text2)
-        }
+        Button("Turn On Hotspot") { hotspot.start() }.buttonStyle(PrimaryButtonStyle())
     }
 
     private func value(_ label: String, _ text: String, mono: Bool = false) -> some View {

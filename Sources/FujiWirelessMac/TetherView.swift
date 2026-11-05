@@ -655,9 +655,9 @@ enum TetherDemoScene: String, CaseIterable {
 extension TetherSession {
     static func demo(_ scene: TetherDemoScene, photo: NSImage?) -> TetherSession {
         let status: TetherHotspot.Status = scene == .hotspotStarting ? .starting
-            : scene == .hotspotFailed ? .failed("macOS did not start sharing.") : .ready
+            : scene == .hotspotFailed ? .failed("macOS refused host AP mode.") : .ready
         let up = status == .ready
-        let s = TetherSession(hotspot: TetherHotspot(demo: (status, up ? "Junsu's MacBook Pro" : nil, up ? "192.168.2.1" : nil)))
+        let s = TetherSession(hotspot: TetherHotspot(demo: (status, up ? "GFX Tether" : nil, up ? "192.168.77.1" : nil)))
         s.overlays = [.histogram]
         switch scene {
         case .connect, .hotspotStarting, .hotspotFailed: return s
