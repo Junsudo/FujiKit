@@ -1257,6 +1257,15 @@ check("event unknown width = UINT32 like parse902B", FujiPTPClient.decodeEventVa
 check("shots remaining is a plain grouped number", FujiPropertyValues.label(code: 0xD229, value: 1234) ?? "", "1,234")
 
 
+// ====== Earlier shots in the save folder ======
+let shotNames = ["GFX_20261105_120000.RAF", "GFX_20261105_120000.JPG", "GFX_20261105_120000-1.JPG",
+                 "GFX_20261104_090000.JPG", "notes.txt", ".DS_Store", "IMG_1.JPG"]
+let shotGroups = FujiShotFiles.group(shotNames)
+check("shots newest first, one group per release", shotGroups.map { $0.first ?? "" },
+      ["GFX_20261105_120000-1.JPG", "GFX_20261105_120000.JPG", "GFX_20261104_090000.JPG"])
+check("JPEG is first in a RAW + JPEG pair", shotGroups[1], ["GFX_20261105_120000.JPG", "GFX_20261105_120000.RAF"])
+
+
 // ====== DHCP for the Mac's own access point ======
 func dhcpRequest(kind: UInt8, mac: [UInt8]) -> Data {
     var p = [UInt8](repeating: 0, count: 236)

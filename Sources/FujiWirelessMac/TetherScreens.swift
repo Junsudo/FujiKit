@@ -146,7 +146,7 @@ struct TetherWindowChrome: NSViewRepresentable {
 // MARK: - Root
 
 struct TetherView: View {
-    @StateObject private var tether = TetherSession()
+    @ObservedObject var tether: TetherSession
 
     var body: some View {
         TetherRoot(tether: tether)
@@ -454,8 +454,6 @@ struct TetherShootingView: View {
     /// key press never takes a picture.
     private var keyboard: some View {
         ZStack {
-            Button("") { tether.shoot() }.keyboardShortcut(.return, modifiers: [.command])
-            Button("") { tether.autofocus() }.keyboardShortcut("f", modifiers: [.command])
             Button("") { selectedDial = (selectedDial + 3) % 4 }.keyboardShortcut(.leftArrow, modifiers: [])
             Button("") { selectedDial = (selectedDial + 1) % 4 }.keyboardShortcut(.rightArrow, modifiers: [])
             Button("") { tether.step(dials[selectedDial], by: 1) }.keyboardShortcut(.upArrow, modifiers: [])
@@ -789,6 +787,7 @@ struct TetherFilmstrip: View {
                         ForEach(tether.shots) { shot in
                             Button { tether.review(shot.id) } label: { thumb(shot) }
                                 .buttonStyle(.plain)
+                                .contextMenu { menu(shot) }
                                 .transition(.scale(scale: 0.85).combined(with: .opacity))
                         }
                     }
@@ -800,6 +799,13 @@ struct TetherFilmstrip: View {
         .frame(height: 76)
         .background(TetherTheme.canvas)
         .overlay(alignment: .top) { Rectangle().fill(TetherTheme.line).frame(height: 1) }
+    }
+
+    @ViewBuilder private func menu(_ shot: TetherShot) -> some View {
+        if let file = shot.files.first {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(shot.files) }
+            Button("Open") { NSWorkspace.shared.open(file) }
+        }
     }
 
     private func badge(_ shot: TetherShot) -> String? {

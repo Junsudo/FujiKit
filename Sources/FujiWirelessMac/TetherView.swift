@@ -1,5 +1,6 @@
 import AppKit
 import FujiPTP
+import ImageIO
 import FujiXSDK
 import SwiftUI
 
@@ -261,6 +262,7 @@ final class TetherSession: ObservableObject {
                 show("Reconnected", .ok)
             }
             try? FileManager.default.createDirectory(at: saveFolder, withIntermediateDirectories: true)
+            loadEarlierShots()
             startPump(cam)
             return true
         }
@@ -284,6 +286,35 @@ final class TetherSession: ObservableObject {
         transfer = nil
         isShooting = false
         afBox = nil
+    }
+
+    /// The folder's last shots, so the filmstrip carries on from the last session.
+    private func loadEarlierShots() {
+        guard shots.isEmpty else { return }
+        let folder = saveFolder
+        Task.detached { [weak self] in
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+            let groups = FujiShotFiles.group(names).prefix(30)
+            let earlier = groups.map { group -> TetherShot in
+                let files = group.map { folder.appendingPathComponent($0) }
+                return TetherShot(id: UUID(), preview: files.lazy.compactMap(Self.thumbnail).first, files: files)
+            }
+            await self?.restore(Array(earlier))
+        }
+    }
+
+    private func restore(_ earlier: [TetherShot]) {
+        shots += earlier.prefix(max(0, 60 - shots.count))
+    }
+
+    private nonisolated static func thumbnail(_ url: URL) -> NSImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 360,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+              ] as CFDictionary) else { return nil }
+        return NSImage(cgImage: image, size: .zero)
     }
 
     private func connectionLost() {

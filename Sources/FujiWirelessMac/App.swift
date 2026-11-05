@@ -34,6 +34,7 @@ final class FujiAppDelegate: NSObject, NSApplicationDelegate {
 struct FujiWirelessMacApp: App {
     @NSApplicationDelegateAdaptor(FujiAppDelegate.self) private var appDelegate
     @StateObject private var permissions = PermissionsWarmup()
+    @StateObject private var tether = TetherSession()
 
     init() {
         if let folder = ProcessInfo.processInfo.environment["FUJI_TETHER_RENDER"] {
@@ -44,10 +45,11 @@ struct FujiWirelessMacApp: App {
 
     var body: some Scene {
         Window("Fuji Wireless", id: "tether") {
-            TetherView()
+            TetherView(tether: tether)
                 .task { permissions.run() }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1360, height: 860)
+        .commands { TetherCommands(tether: tether) }
     }
 }
