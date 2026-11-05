@@ -11,7 +11,6 @@
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSBluetoothAlwaysUsageDescription</key><string>Wakes the camera's Wi-Fi so this app can talk to it.</string>
   <key>NSLocationUsageDescription</key><string>CoreWLAN needs Location Services to name the SSID it is joining.</string>
   <key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>CoreWLAN needs Location Services to name the SSID it is joining.</string>
   <key>NSLocalNetworkUsageDescription</key><string>Talks to the camera over its local Wi-Fi.</string>

@@ -33,7 +33,7 @@ cp -R Vendor/FujiXSDK/macOS "${BUNDLE}/Contents/Frameworks/XSDK"
 # build's rm -rf and the re-sign below can replace it.
 chmod -R u+w "${BUNDLE}/Contents/Frameworks/XSDK"
 
-echo "3/4  Ad-hoc code-signing (Bluetooth/Wi-Fi/Location entitlements need a signed bundle)…"
+echo "3/4  Ad-hoc code-signing…"
 codesign --force --deep --sign - "${BUNDLE}"
 
 echo "4/4  Done → ${BUNDLE}"

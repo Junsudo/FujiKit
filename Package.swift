@@ -9,7 +9,6 @@ let package = Package(
         .library(name: "FujiPTP", targets: ["FujiPTP"]),
         .executable(name: "fuji-cli", targets: ["fuji-cli"]),
         .executable(name: "FujiWirelessMac", targets: ["FujiWirelessMac"]),
-        .executable(name: "fuji-mock-test", targets: ["fuji-mock-test"]),
         .executable(name: "fuji-unit-test", targets: ["fuji-unit-test"]),
     ],
     targets: [
@@ -31,10 +30,7 @@ let package = Package(
             ]),
         .executableTarget(
             name: "FujiWirelessMac",
-            dependencies: ["FujiKit", "FujiPTP", "FujiXSDK"]),
-        .executableTarget(
-            name: "fuji-mock-test",
-            dependencies: ["FujiPTP"]),
+            dependencies: ["FujiPTP", "FujiXSDK"]),
         .executableTarget(
             name: "fuji-unit-test",
             dependencies: ["FujiPTP", "CFujiXSDK"]),

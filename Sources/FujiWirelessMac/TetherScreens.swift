@@ -220,7 +220,7 @@ private struct PressStyle: ButtonStyle {
     }
 }
 
-private struct PrimaryButtonStyle: ButtonStyle {
+struct PrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 14, weight: .semibold))
@@ -276,33 +276,7 @@ struct TetherConnectView: View {
     }
 
     private var setup: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Wireless Tether")
-                    .font(.system(size: 24, weight: .semibold)).foregroundStyle(TetherTheme.text)
-                Text("Full camera control on this Mac, no cable or router.")
-                    .font(.system(size: 13)).foregroundStyle(TetherTheme.text2)
-            }
-            network
-            VStack(alignment: .leading, spacing: 0) {
-                step(1, "Join the same network", "Network Setting ▸ Access Point Setting")
-                Rectangle().fill(TetherTheme.line).frame(height: 1).padding(.leading, 36)
-                step(2, "Turn on tethering", "Connection Mode ▸ Wireless Tether Shooting Fixed")
-                Rectangle().fill(TetherTheme.line).frame(height: 1).padding(.leading, 36)
-                step(3, "Wait for the orange lamp", "It blinks orange when the camera is ready")
-            }
-            .padding(.horizontal, 12)
-            .background(RoundedRectangle(cornerRadius: 10).fill(TetherTheme.raised.opacity(0.55)))
-            Button("Connect") { tether.connect() }
-                .buttonStyle(PrimaryButtonStyle())
-                .keyboardShortcut(.defaultAction)
-            if case .failed(let why) = tether.phase {
-                Text(why).font(.system(size: 12)).foregroundStyle(TetherTheme.accent)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            ipField
-        }
+        TetherSetupCard(tether: tether, hotspot: tether.hotspot, ipField: AnyView(ipField))
     }
 
     private var searching: some View {
@@ -329,32 +303,6 @@ struct TetherConnectView: View {
                 .padding(.top, 2)
         }
         .frame(maxWidth: .infinity)
-    }
-
-    private var network: some View {
-        let hint = tether.networkHint
-        return HStack(alignment: .top, spacing: 9) {
-            Circle().fill(hint.ok ? TetherTheme.good : TetherTheme.accent).frame(width: 7, height: 7).padding(.top, 5)
-            Text(hint.text)
-                .font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func step(_ n: Int, _ title: String, _ path: String) -> some View {
-        HStack(spacing: 12) {
-            Text("\(n)")
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .foregroundStyle(TetherTheme.text2)
-                .frame(width: 24, height: 24)
-                .background(Circle().fill(TetherTheme.control))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(TetherTheme.text)
-                Text(path).font(.system(size: 11)).foregroundStyle(TetherTheme.text3)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 10)
     }
 
     private func hint(_ color: Color, _ title: String, _ text: String) -> some View {

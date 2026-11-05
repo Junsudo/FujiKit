@@ -5,9 +5,8 @@ import SwiftUI
 
 // Wireless tethered shooting through the FUJIFILM Camera Control SDK.
 //
-// A separate path from the XApp session in `Session`: the camera sits in
-// WIRELESS TETHER SHOOTING FIXED on a shared network (a phone or Mac hotspot
-// is enough) and offers its full control set.
+// The camera sits in WIRELESS TETHER SHOOTING FIXED on a shared network (a
+// phone or Mac hotspot is enough) and offers its full control set.
 //
 // Order of work on the pump thread matters on Wi-Fi: every shot's preview is
 // read first so the picture is on screen at once, then the full file. A full
@@ -118,6 +117,7 @@ final class TetherSession: ObservableObject {
     @Published private(set) var saveFolder: URL
     @Published var lockCamera = false { didSet { if lockCamera != oldValue { applyPriority() } } }
 
+    let hotspot: TetherHotspot
     private var camera: XSDKCamera?
     private var searchTask: Task<Void, Never>?
     private var writers: Set<String> = []
@@ -160,7 +160,8 @@ final class TetherSession: ObservableObject {
         func frameShown() { lock.lock(); _framePending = false; lock.unlock() }
     }
 
-    init() {
+    init(hotspot: TetherHotspot? = nil) {
+        self.hotspot = hotspot ?? TetherHotspot()
         let d = UserDefaults.standard
         cameraIP = d.string(forKey: "tether.ip") ?? ""
         autoReview = d.object(forKey: "tether.autoReview") as? Bool ?? true
@@ -181,25 +182,6 @@ final class TetherSession: ObservableObject {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             if self.banner == b { self.banner = nil }
         }
-    }
-
-    // MARK: Network hint
-
-    /// Where this Mac is right now, in the terms that matter for tethering.
-    var networkHint: (text: String, ok: Bool) {
-        if let shared = FujiTetherDiscovery.address(of: "bridge100") {
-            return ("This Mac is sharing its own network (\(shared)). Join the camera to it.", true)
-        }
-        guard let ip = FujiTetherDiscovery.address(of: "en0") else {
-            return ("This Mac is not on a Wi-Fi network. Join the same network as the camera first.", false)
-        }
-        if ip.hasPrefix("172.20.10.") {
-            return ("This Mac is on an iPhone hotspot (\(ip)). Join the camera to the same hotspot.", true)
-        }
-        if ip.hasPrefix("192.168.0.") {
-            return ("This Mac is on \(ip). If that is the camera's own Wi-Fi, tethering will not work there: both must join a shared network.", false)
-        }
-        return ("This Mac is on \(ip). The camera must join the same network.", true)
     }
 
     // MARK: Connecting
@@ -667,15 +649,18 @@ final class TetherSession: ObservableObject {
 /// States of the window that cannot be reached without a camera, so its look
 /// can be judged from a PNG. Only `TetherRender` builds these.
 enum TetherDemoScene: String, CaseIterable {
-    case connect, searching, shooting, review, transfer, reconnect
+    case connect, hotspotStarting, hotspotFailed, searching, shooting, review, transfer, reconnect
 }
 
 extension TetherSession {
     static func demo(_ scene: TetherDemoScene, photo: NSImage?) -> TetherSession {
-        let s = TetherSession()
+        let status: TetherHotspot.Status = scene == .hotspotStarting ? .starting
+            : scene == .hotspotFailed ? .failed("macOS did not start sharing.") : .ready
+        let up = status == .ready
+        let s = TetherSession(hotspot: TetherHotspot(demo: (status, up ? "Junsu's MacBook Pro" : nil, up ? "192.168.2.1" : nil)))
         s.overlays = [.histogram]
         switch scene {
-        case .connect: return s
+        case .connect, .hotspotStarting, .hotspotFailed: return s
         case .searching:
             s.phase = .searching(attempt: 4)
             return s
