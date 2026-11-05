@@ -16,7 +16,7 @@ struct TetherSetupCard: View {
             panel
             if hotspot.status == .ready {
                 VStack(alignment: .leading, spacing: 0) {
-                    step(1, "Join \u{201C}\(network)\u{201D}", "Camera: Network Setting ▸ Access Point Setting, with the password above")
+                    step(1, "Join \u{201C}\(network)\u{201D}", hotspot.isOpen ? "Camera: Network Setting ▸ Access Point Setting" : "Camera: Network Setting ▸ Access Point Setting, with the password above")
                     Rectangle().fill(TetherTheme.line).frame(height: 1).padding(.leading, 36)
                     step(2, "Turn on tethering", "Camera: Connection Mode ▸ Wireless Tether Shooting Fixed")
                     Rectangle().fill(TetherTheme.line).frame(height: 1).padding(.leading, 36)
@@ -55,7 +55,7 @@ struct TetherSetupCard: View {
                 }
                 .padding(.bottom, 10)
                 value("Network", hotspot.name ?? "Name unavailable")
-                if hotspot.isOwn { value("Password", hotspot.password, mono: true) }
+                if hotspot.isOwn { value("Password", hotspot.isOpen ? "None" : hotspot.password, mono: !hotspot.isOpen) }
                 value("Mac IP", hotspot.ip ?? "–", mono: true)
                 if hotspot.isOwn { value("Camera IP", hotspot.cameraIP ?? "Not joined yet", mono: hotspot.cameraIP != nil) }
             }
