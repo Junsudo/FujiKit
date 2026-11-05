@@ -78,7 +78,7 @@ final class TetherHotspot: ObservableObject {
     private func refresh() {
         guard status != .starting else { return }
         if isOwn, status == .ready { return }
-        if let wifi = FujiTetherDiscovery.address(of: "en0"), wifi.hasPrefix("172.20.10.") {
+        if let wifi = FujiNetwork.addresses(of: "en0").first(where: { $0.hasPrefix("172.20.10.") }) {
             name = CWWiFiClient.shared().interface()?.ssid()
             ip = wifi
             isOwn = false
@@ -156,23 +156,7 @@ final class TetherHotspot: ObservableObject {
         Self.stopAccessPoint()
     }
 
-    /// en0 can keep its old address alongside the alias, so every address
-    /// has to be looked at.
-    private static var hasGateway: Bool {
-        var list: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&list) == 0 else { return false }
-        defer { freeifaddrs(list) }
-        var entry = list
-        while let e = entry {
-            defer { entry = e.pointee.ifa_next }
-            guard String(cString: e.pointee.ifa_name) == "en0", let a = e.pointee.ifa_addr,
-                  a.pointee.sa_family == sa_family_t(AF_INET) else { continue }
-            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            getnameinfo(a, socklen_t(a.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
-            if String(cString: host) == gateway { return true }
-        }
-        return false
-    }
+    private static var hasGateway: Bool { FujiNetwork.addresses(of: "en0").contains(gateway) }
 
     // MARK: Host AP
 

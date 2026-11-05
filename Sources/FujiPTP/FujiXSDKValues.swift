@@ -94,7 +94,9 @@ public enum XSDKValues {
     public static func dynamicRangeLabel(_ v: Int) -> String { v == 0xFFFF ? "AUTO" : "DR\(v)" }
 
     public static func qualityLabel(_ v: Int) -> String {
-        FujiPropertyValues.imageQuality[Int64(v)] ?? "\(v)"
+        let names = [1: "RAW", 2: "FINE", 3: "NORMAL", 4: "RAW + FINE", 5: "RAW + NORMAL",
+                     6: "SUPER FINE", 7: "RAW + SUPER FINE"]
+        return names[v] ?? "\(v)"
     }
 
     /// Settings the SDK counts in tens (sharpness, colour, clarity): 20 → +2.
