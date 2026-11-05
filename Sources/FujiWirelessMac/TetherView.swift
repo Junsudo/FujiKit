@@ -696,10 +696,14 @@ extension TetherSession {
             "ev": (10, Array(stride(from: -30, through: 30, by: 10))),
         ]
         for control in XSDKControl.all {
-            let f = fixed[control.id] ?? (1, [1, 2, 3])
+            let tone = ["highlight", "shadow", "color", "sharpness", "clarity"].contains(control.id)
+            let f = fixed[control.id] ?? (tone ? (control.id == "shadow" ? -10 : 0, [-20, -10, 0, 10, 20, 30, 40].filter { $0 < 30 }) : (1, [1, 2, 3]))
             s.controls[control.id] = ControlState(value: f.0, options: f.1)
         }
-        s.shots = (0..<7).map { _ in TetherShot(id: UUID(), preview: photo) }
+        s.shots = (0..<7).map { i in
+            let stem = URL(fileURLWithPath: "/tmp/GFX_20261105_1204\(i)")
+            return TetherShot(id: UUID(), preview: photo, files: [stem.appendingPathExtension("RAF"), stem.appendingPathExtension("JPG")])
+        }
         if scene == .review { s.reviewShotID = s.shots[1].id }
         if scene == .transfer {
             s.shots[0].isStillArriving = true
