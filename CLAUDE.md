@@ -25,6 +25,7 @@ ImageCaptureCore, and Fuji's own protocol over Wi-Fi.
 | Transaction id | Fuji wants the first one (OpenSession) numbered 1, not 0 |
 | Mac access point | Internet Sharing is no route here: `com.apple.InternetSharing` is gone and its daemon no longer reads `com.apple.nat.plist`. `CWInterface startHostAPModeWithSSID:...` starts one, and it runs on `ap1`, not `en0`, which goes inactive: gateway, DHCP and captures all belong on `ap1`. Channel 36 works. The SDK only uses interfaces named `en*` (`getNicInfo`) and binds TCP 51560 to that address, so en0 gets `192.168.78.1/32` and the app sends the 51562 broadcast on ap1 and relays 51560. |
 | SDK discovery handshake | Read from `checkReceiveStr` and accepted by the SDK from a fake camera: lines `NOTIFY * HTTP/1.1`, `DSC: <ip>`, `CAMERANAME: <name>`, any line, `MX: 5`, `SERVICE: PCSS/1.0`, otherwise 403. The address comes from `DSC`, not the peer, and the SDK then connects to it on 15740 with no local bind Its security argument is undocumented: 3 and 4 are refused, 2 is open. A camera does associate with it |
+| SDK model table | `XSDK.DAT` must be in the main bundle's `Contents/Resources`. Without it OpenEx silently falls back to FF0000, 51 calls, and most settings answer `API_NOTFOUND` (0x1013). GFX100RF is FF0021. The camera advertises 286 properties in wireless tether mode |
 | `0xD043` | INT16 while every other property in the flash block is UINT16. This is why sign has to be a table and cannot be a rule |
 
 ## What libgphoto2 confirms (2.5.34, `camlibs/ptp2`)

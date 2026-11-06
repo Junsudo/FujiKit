@@ -42,6 +42,14 @@ func runXSDKProbe() -> Int32 {
         }
         let cam = XSDKCamera()
         let info = try cam.open()
+        if flag("--controls") {
+            for control in XSDKControl.all {
+                var value = "-", options = "-"
+                do { value = control.label(try control.read(cam)) } catch { value = "ERR \(error.localizedDescription)" }
+                do { options = "\(try control.cap(cam).count)" } catch { options = "ERR \(error.localizedDescription)" }
+                print("\(control.id): \(value) | options \(options)")
+            }
+        }
         say("opened: \(info.product) fw \(info.firmware) via \(info.framework) name \"\(info.deviceName)\"")
         defer { cam.close() }
 
