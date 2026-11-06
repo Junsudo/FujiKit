@@ -472,6 +472,20 @@ public final class XSDKCamera: @unchecked Sendable {
         try call("SetMonochromaticColor") { fx_set_mono($0, warm, green) }
     }
 
+    /// A camera finishing a shot or an AF cycle refuses writes for a moment
+    /// (0x2019 and 0xA002 on the wire). Only a refusal that outlasts that counts.
+    public func whenReady(_ body: () throws -> Void) throws {
+        var last: Error?
+        for attempt in 0..<8 {
+            do { return try body() } catch {
+                last = error
+                if let failure = error as? FujiXSDK.Failure, failure.isCommunication { throw error }
+                if attempt < 7 { usleep(250_000) }
+            }
+        }
+        if let last { throw last }
+    }
+
     fileprivate func capProp3(_ code: Int, _ first: Int) throws -> [Int] {
         var count = 0
         try call("CapProp") { fx_cap_prop3($0, code, first, &count, nil) }
@@ -529,6 +543,18 @@ public struct XSDKControl: Identifiable, @unchecked Sendable {
                     write: { try $0.setProp(set, $1) }, label: label)
     }
 
+    /// The camera refuses these while liveview runs, so it stops for the write.
+    private static func liveProp(_ id: String, _ title: String, cap: Int, set: Int, get: Int,
+                                 label: @escaping (Int) -> String) -> XSDKControl {
+        XSDKControl(id: id, title: title, group: .view,
+                    cap: { try $0.capProp(cap) }, read: { try $0.getProp(get) },
+                    write: { cam, value in
+                        try? cam.stopLiveView()
+                        defer { try? cam.startLiveView() }
+                        try cam.setProp(set, value)
+                    }, label: label)
+    }
+
     /// A setting that also names the camera's orientation or focus mode.
     private static func prop2(_ id: String, _ title: String, cap: Int, set: Int, get: Int, group: Group,
                               first: @escaping @Sendable (XSDKCamera) -> Int, label: @escaping (Int) -> String) -> XSDKControl {
@@ -563,8 +589,8 @@ public struct XSDKControl: Identifiable, @unchecked Sendable {
         prop("face", "FACE", cap: 0x2187, set: 0x2135, get: 0x2136, group: .focus, label: XSDKValues.onOffLabel),
         prop("eyeaf", "EYE AF", cap: 0x223D, set: 0x2255, get: 0x2256, group: .focus, label: XSDKValues.eyeAFLabel),
         prop("subject", "SUBJECT", cap: 0x2245, set: 0x2246, get: 0x2247, group: .focus, label: XSDKValues.subjectLabel),
-        prop("livesize", "LIVE SIZE", cap: 0x332A, set: 0x3325, get: 0x3326, group: .view, label: XSDKValues.liveSizeLabel),
-        prop("livequality", "LIVE QUALITY", cap: 0x3329, set: 0x3323, get: 0x3324, group: .view, label: XSDKValues.liveQualityLabel),
+        liveProp("livesize", "LIVE SIZE", cap: 0x332A, set: 0x3325, get: 0x3326, label: XSDKValues.liveSizeLabel),
+        liveProp("livequality", "LIVE QUALITY", cap: 0x3329, set: 0x3323, get: 0x3324, label: XSDKValues.liveQualityLabel),
         prop("livezoom", "LIVE ZOOM", cap: 0x332B, set: 0x3327, get: 0x3328, group: .view, label: XSDKValues.liveZoomLabel),
         prop("expreview", "EXPOSURE PREVIEW", cap: 0x4233, set: 0x4205, get: 0x4206, group: .view, label: XSDKValues.exposurePreviewLabel),
         prop("afilluminator", "AF ILLUMINATOR", cap: 0x223A, set: 0x2223, get: 0x2224, group: .focus, label: XSDKValues.onOffLabel),

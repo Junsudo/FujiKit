@@ -132,6 +132,7 @@ final class TetherSession: ObservableObject {
     /// or the camera rejoins.
     @Published private(set) var userStopped = false
     private var slowSeconds = 0
+    private var liveViewAdapted = false
 
     let hotspot: TetherHotspot
     private var camera: XSDKCamera?
@@ -298,10 +299,10 @@ final class TetherSession: ObservableObject {
         Task.detached {
             Self.reportControls(cam)
             if media != record { try? cam.setMediaRecord(record) }
-            try? cam.setClock(to: Date())
-            if !artist.isEmpty { try? cam.setArtist(artist) }
-            if !copyright.isEmpty { try? cam.setCopyright(copyright) }
-            if prefix.count == 4 { try? cam.setFilenamePrefix(prefix) }
+            try? cam.whenReady { try cam.setClock(to: Date()) }
+            if !artist.isEmpty { try? cam.whenReady { try cam.setArtist(artist) } }
+            if !copyright.isEmpty { try? cam.whenReady { try cam.setCopyright(copyright) } }
+            if prefix.count == 4 { try? cam.whenReady { try cam.setFilenamePrefix(prefix) } }
         }
     }
 
@@ -718,7 +719,7 @@ final class TetherSession: ObservableObject {
         while let wanted = pending[control.id] {
             let result = await Task.detached { () -> (Int?, String?) in
                 do {
-                    try control.write(cam, wanted)
+                    try cam.whenReady { try control.write(cam, wanted) }
                     return (try? control.read(cam), nil)
                 } catch { return (nil, error.localizedDescription) }
             }.value
@@ -744,9 +745,10 @@ final class TetherSession: ObservableObject {
 
     /// A slow link is answered with a smaller stream: quality first, then size.
     private func adaptLiveView() {
-        guard transfer == nil, fps > 0 else { return }
+        guard transfer == nil, fps > 0, !liveViewAdapted else { return }
         slowSeconds = fps < 8 ? slowSeconds + 1 : 0
         guard slowSeconds >= 6 else { return }
+        liveViewAdapted = true    // once a session: each change interrupts the picture
         slowSeconds = 0
         for id in ["livequality", "livesize"] {
             guard let control = XSDKControl.all.first(where: { $0.id == id }),
@@ -875,7 +877,7 @@ final class TetherSession: ObservableObject {
         let (h, v) = FujiHelpers.tapToFujiGrid(xf: x, yf: y)
         afBox = (Int(h), Int(v))
         Task.detached { [weak self] in
-            let failure = Self.attempt { try cam.setFocusArea(h: Int(h), v: Int(v), size: 3) }
+            let failure = Self.attempt { try cam.whenReady { try cam.setFocusArea(h: Int(h), v: Int(v), size: 3) } }
             await self?.areaDone(failure)
         }
     }
