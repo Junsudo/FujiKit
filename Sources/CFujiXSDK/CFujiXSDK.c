@@ -176,3 +176,56 @@ long fx_set_prop0(void *h, long code) { return p_set(h, code, 0L); }
 long fx_set_prop1(void *h, long code, long p1) { return p_set(h, code, 1L, p1); }
 long fx_get_prop1(void *h, long code, long *p1) { return p_get(h, code, 1L, p1); }
 long fx_cap_prop2(void *h, long code, long *n, long *l) { return p_cap(h, code, 2L, n, l); }
+
+// Release modes, status, lens and backup: plain entry points, optional per model.
+long fx_cap_release_ex(void *h, long *n, long *l) {
+    static long (*f)(void *, long *, long *);
+    if (!f) f = (long (*)(void *, long *, long *))dlsym(lib, "XSDK_CapReleaseEx");
+    return f ? f(h, n, l) : -1;
+}
+long fx_release_status(void *h, long *v) {
+    static long (*f)(void *, long *);
+    if (!f) f = (long (*)(void *, long *))dlsym(lib, "XSDK_GetReleaseStatus");
+    return f ? f(h, v) : -1;
+}
+#pragma pack(1)
+typedef struct { char model[20]; char name[100]; char serial[20]; long is, mf, zoom; } fx_lens_raw;
+#pragma pack()
+long fx_lens_name(void *h, char *out, long size) {
+    static long (*f)(void *, fx_lens_raw *);
+    if (!f) f = (long (*)(void *, fx_lens_raw *))dlsym(lib, "XSDK_GetLensInfo");
+    if (!f) return -1;
+    fx_lens_raw raw;
+    memset(&raw, 0, sizeof raw);
+    long r = f(h, &raw);
+    if (r == 0) { strncpy(out, raw.name, size - 1); out[size - 1] = 0; }
+    return r;
+}
+long fx_firmware(void *h, char *out) {
+    static long (*f)(void *, char *);
+    if (!f) f = (long (*)(void *, char *))dlsym(lib, "XSDK_GetFirmwareVersion");
+    return f ? f(h, out) : -1;
+}
+long fx_backup_size(void *h, long *size) {
+    static long (*f)(void *, long *, unsigned char *);
+    if (!f) f = (long (*)(void *, long *, unsigned char *))dlsym(lib, "XSDK_GetBackupSettings");
+    return f ? f(h, size, NULL) : -1;
+}
+long fx_backup_read(void *h, long *size, unsigned char *data) {
+    static long (*f)(void *, long *, unsigned char *);
+    if (!f) f = (long (*)(void *, long *, unsigned char *))dlsym(lib, "XSDK_GetBackupSettings");
+    return f ? f(h, size, data) : -1;
+}
+long fx_backup_write(void *h, long size, unsigned char *data) {
+    static long (*f)(void *, long, unsigned char *);
+    if (!f) f = (long (*)(void *, long, unsigned char *))dlsym(lib, "XSDK_SetBackupSettings");
+    return f ? f(h, size, data) : -1;
+}
+// GetFocusLimiterRange: pairs of absolute distances, in the camera's scale unit.
+long fx_limiter_range(void *h, long *n, long *pairs) { return p_get(h, 0x226CL, 2L, n, pairs); }
+long fx_cap_focus_area(void *h, long direction, long lo[3], long hi[3]) { return p_cap(h, 0x2235L, 3L, direction, lo, hi); }
+long fx_force_shoot(void *h) {
+    static long (*f)(void *, long);
+    if (!f) f = (long (*)(void *, long))dlsym(lib, "XSDK_SetForceMode");
+    return f ? f(h, 1L) : -1;    // XSDK_FORCESHOOTSTANDBY_SHOOT
+}

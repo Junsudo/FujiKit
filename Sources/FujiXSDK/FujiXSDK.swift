@@ -150,9 +150,14 @@ public final class XSDKCamera: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         var h: UnsafeMutableRawPointer?
         var mode = 0
-        guard fx_open_ex("ENUM:\(index)", &h, &mode) == 0, let h else {
-            throw FujiXSDK.lastError("XSDK_OpenEx", handle: nil)
+        if fx_open_ex("ENUM:\(index)", &h, &mode) != 0 {
+            let failure = FujiXSDK.lastError("XSDK_OpenEx", handle: h)
+            // In a menu or playback the body answers FORCEMODE_BUSY; the SDK
+            // says SetForceMode recovers it, which takes it to shooting.
+            guard failure.errCode == 0x1016, let h, fx_force_shoot(h) == 0 else { throw failure }
+            usleep(500_000)
         }
+        guard let h else { throw FujiXSDK.lastError("XSDK_OpenEx", handle: nil) }
         handle = h
         var d = FXDeviceInformation()
         _ = fx_get_device_info(h, &d)
@@ -243,6 +248,14 @@ public final class XSDKCamera: @unchecked Sendable {
     public func setDynamicRange(_ v: Int) throws { try call("SetDynamicRange") { fx_set_dynamic_range($0, v) } }
 
     /// Moves the AF frame: h and v in -3…3 (right and up are positive), size 1…5.
+    /// How far the AF frame can go, which depends on the crop in force.
+    public func focusAreaLimits() -> (h: ClosedRange<Int>, v: ClosedRange<Int>, size: ClosedRange<Int>)? {
+        var lo = [0, 0, 0], hi = [0, 0, 0]
+        guard (try? call("CapFocusArea") { fx_cap_focus_area($0, 1, &lo, &hi) }) != nil,
+              lo[0] <= hi[0], lo[1] <= hi[1], lo[2] <= hi[2] else { return nil }
+        return (lo[0]...hi[0], lo[1]...hi[1], lo[2]...hi[2])
+    }
+
     public func setFocusArea(h: Int, v: Int, size: Int) throws {
         try call("SetFocusArea") { fx_set_focus_area($0, 1, h, v, size) }   // 1 = camera level
     }
@@ -352,7 +365,7 @@ public final class XSDKCamera: @unchecked Sendable {
     public func cardSpace() -> String? {
         var blank = 0, sectors = 0, size = 0, card = 0
         guard (try? call("GetMediaCapacity") { fx_get_media_capacity($0, 1, &blank, &sectors, &size, &card) }) != nil else { return nil }
-        if blank > 0 { return "\(blank)" }
+        if blank > 0 { return "\(blank) shots" }
         guard sectors > 0, size > 0 else { return nil }
         return String(format: "%.1f GB", Double(sectors) * Double(size) / 1_000_000_000)
     }
@@ -434,7 +447,7 @@ public final class XSDKCamera: @unchecked Sendable {
         if current != 3 { try? setProp(0x411B, 3) }
         return current
     }
-    public func restoreAutoPowerOff(_ value: Int) { try? setProp(0x411B, value) }
+    public func restoreAutoPowerOff(_ value: Int) throws { try whenReady { try setProp(0x411B, value) } }
 
     public func capMetering() throws -> [Int] { try list("CapMeteringMode") { fx_cap_metering($0, $1, $2) } }
     public func metering() throws -> Int { try get("GetMeteringMode") { fx_get_metering($0, $1) } }
@@ -519,6 +532,12 @@ public final class XSDKCamera: @unchecked Sendable {
         if let last { throw last }
     }
 
+    public func whenReadyValue<T>(_ body: () throws -> T) throws -> T {
+        var result: T?
+        try whenReady { result = try body() }
+        return result!
+    }
+
     fileprivate func capProp3(_ code: Int, _ first: Int) throws -> [Int] {
         var count = 0
         try call("CapProp") { fx_cap_prop3($0, code, first, &count, nil) }
@@ -554,8 +573,117 @@ public final class XSDKCamera: @unchecked Sendable {
         try call("ReleaseEx") { fx_release_ex($0, 0x0001_0000 | 0x0002_0000 | 0x2 | 0x1, &opt, &af) }
         return af
     }
-}
 
+    /// What the buttons can do here; the list goes to controls.log.
+    public func releaseModes() -> [Int] {
+        (try? list("CapReleaseEx") { fx_cap_release_ex($0, $1, $2) }) ?? []
+    }
+
+    public struct Locks: Equatable, Sendable {
+        public let exposure, focus, whiteBalance, bulb: Bool
+        public init(exposure: Bool, focus: Bool, whiteBalance: Bool, bulb: Bool) {
+            self.exposure = exposure; self.focus = focus; self.whiteBalance = whiteBalance; self.bulb = bulb
+        }
+    }
+
+    /// XSDK_RELEASE_STATUS bits.
+    public func locks() -> Locks? {
+        var v = 0
+        guard (try? call("GetReleaseStatus") { fx_release_status($0, &v) }) != nil else { return nil }
+        return Locks(exposure: v & 0x4000 != 0, focus: v & 0x8000 != 0, whiteBalance: v & 0x2000 != 0, bulb: v & 0x0400 != 0)
+    }
+
+    public enum Lock: Sendable {
+        case exposure, focus, whiteBalance
+        var on: Int { switch self { case .exposure: return 0x0200_0000; case .focus: return 0x0400_0000; case .whiteBalance: return 0x1000_0000 } }
+        var off: Int { switch self { case .exposure: return 0x200; case .focus: return 0x400; case .whiteBalance: return 0x1000 } }
+        func isSet(in locks: Locks) -> Bool {
+            switch self { case .exposure: return locks.exposure; case .focus: return locks.focus; case .whiteBalance: return locks.whiteBalance }
+        }
+    }
+
+    /// The buttons behave like buttons. With LOCK BUTTON on Switch, AE-L stays
+    /// on after its release and only a second press clears it; AF-L clears on
+    /// release. Clearing presses again if the release alone was not enough.
+    public func setLock(_ lock: Lock, on: Bool) throws {
+        var opt = 0, af = 0
+        func send(_ mode: Int) throws { try call("ReleaseEx lock") { fx_release_ex($0, mode, &opt, &af) } }
+        if on { return try send(lock.on) }
+        try send(lock.off)
+        usleep(150_000)
+        guard let now = locks(), lock.isSet(in: now) else { return }
+        try send(lock.on)
+        usleep(150_000)
+        try send(lock.off)
+    }
+
+    /// Shutter held down until `endBulb`; the exposure runs on the Mac's clock.
+    public func beginBulb() throws {
+        var opt = 0, af = 0
+        try call("ReleaseEx bulb") { fx_release_ex($0, 0x0001_0000 | 0x0002_0000, &opt, &af) }
+    }
+
+    public func endBulb() throws {
+        var opt = 0, af = 0
+        try call("ReleaseEx bulb end") { fx_release_ex($0, 0x2 | 0x1, &opt, &af) }
+    }
+
+    /// Stops a long exposure in progress.
+    public func cancelExposure() throws {
+        var opt = 0, af = 0
+        try call("ReleaseEx cancel") { fx_release_ex($0, 0x10, &opt, &af) }
+    }
+
+    /// Custom white balance from what the lens sees now. 1 worked, 2 too
+    /// bright, 3 too dark.
+    public func measureWhiteBalance() throws -> Int {
+        var opt = 0, status = 0
+        try call("ReleaseEx custom WB") { fx_release_ex($0, 0x0008_0000, &opt, &status) }
+        defer { var ignored = 0; try? call("ReleaseEx custom WB end") { fx_release_ex($0, 0x8, &opt, &ignored) } }
+        try call("ReleaseEx custom WB shot") { fx_release_ex($0, 0x0001_0000 | 0x0002_0000 | 0x2 | 0x1, &opt, &status) }
+        return status
+    }
+
+    public func lensName() -> String? {
+        var text = [CChar](repeating: 0, count: 101)
+        guard (try? call("GetLensInfo") { fx_lens_name($0, &text, 101) }) != nil else { return nil }
+        let name = String(cString: text).trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : name
+    }
+
+    public func firmwareVersion() -> String? {
+        var text = [CChar](repeating: 0, count: 512)
+        guard (try? call("GetFirmwareVersion") { fx_firmware($0, &text) }) != nil else { return nil }
+        return String(cString: text)
+    }
+
+    /// Every setting in the camera, as the camera's own opaque blob. Only the
+    /// same model and firmware can take it back.
+    public func backupSettings() throws -> Data {
+        var size = 0
+        try whenReady { try call("GetBackupSettings size") { fx_backup_size($0, &size) } }
+        guard size > 0 else { throw FujiXSDK.Failure(what: "GetBackupSettings", apiCode: 0x1376, errCode: 0) }
+        var bytes = [UInt8](repeating: 0, count: size)
+        try whenReady { try call("GetBackupSettings") { fx_backup_read($0, &size, &bytes) } }
+        return Data(bytes.prefix(size))
+    }
+
+    public func restoreSettings(_ data: Data) throws {
+        var bytes = [UInt8](data)
+        try whenReady { try call("SetBackupSettings") { fx_backup_write($0, bytes.count, &bytes) } }
+    }
+
+    /// The limiter's endpoints in the camera's distance unit: the only
+    /// absolute distances the SDK gives. For the log, until a real camera
+    /// shows what they mean on this lens.
+    public func limiterRange() -> [Int] {
+        var n = 0
+        guard (try? call("GetFocusLimiterRange") { fx_limiter_range($0, &n, nil) }) != nil, n > 0, n < 16 else { return [] }
+        var pairs = [Int](repeating: 0, count: n * 2)
+        guard (try? call("GetFocusLimiterRange") { fx_limiter_range($0, &n, &pairs) }) != nil else { return [] }
+        return pairs
+    }
+}
 
 /// One adjustable camera setting: how to ask what is allowed right now, read
 /// it, write it, and show it. The tether screen is built from this table.

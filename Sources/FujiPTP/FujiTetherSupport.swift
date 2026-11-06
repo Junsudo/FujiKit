@@ -28,14 +28,29 @@ public enum FujiNetwork {
     }
 }
 
-public enum FujiHelpers {
-    /// A tap on the picture, 0..1 from the top left, as the camera's focus
-    /// area: -3..3 each way, with v counting upward.
-    public static func tapToFujiGrid(xf: Double, yf: Double) -> (h: Int32, v: Int32) {
-        func cell(_ f: Double) -> Int32 {
-            let k = Int((max(0.0, min(0.9999, f)) * 7).rounded(.down))
-            return Int32(max(-3, min(3, k - 3)))
-        }
-        return (cell(xf), cell(1 - yf))
+/// The AF frame's grid on the GFX100RF, measured from FocusPixel in real shots:
+/// one cell is 812 of the sensor's 11648 by 8736 pixels, centred, v positive
+/// upwards. A crop keeps the pitch and shortens the range, so a position on
+/// screen needs the shape of the picture and the camera's own limits.
+public enum FujiAFGrid {
+    private static let pitch = 812.0, sensorWidth = 11648.0, sensorHeight = 8736.0
+
+    private static func picture(aspect: Double) -> (width: Double, height: Double) {
+        aspect >= sensorWidth / sensorHeight ? (sensorWidth, sensorWidth / aspect) : (sensorHeight * aspect, sensorHeight)
+    }
+
+    /// The cell under a point given as fractions of the picture.
+    public static func cell(x: Double, y: Double, aspect: Double,
+                            h: ClosedRange<Int> = -6...6, v: ClosedRange<Int> = -4...4) -> (h: Int, v: Int) {
+        let size = picture(aspect: aspect)
+        let column = Int(((x - 0.5) * size.width / pitch).rounded())
+        let row = Int(((0.5 - y) * size.height / pitch).rounded())
+        return (min(h.upperBound, max(h.lowerBound, column)), min(v.upperBound, max(v.lowerBound, row)))
+    }
+
+    /// Where a cell sits, as fractions of the picture.
+    public static func point(h: Int, v: Int, aspect: Double) -> (x: Double, y: Double) {
+        let size = picture(aspect: aspect)
+        return (0.5 + Double(h) * pitch / size.width, 0.5 - Double(v) * pitch / size.height)
     }
 }

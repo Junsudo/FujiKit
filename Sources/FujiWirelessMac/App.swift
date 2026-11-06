@@ -11,6 +11,7 @@ final class PermissionsWarmup: ObservableObject {
     private var locationManager: CLLocationManager?
 
     func run() {
+        guard TetherLink.current == .wireless else { return }    // USB needs neither prompt
         // Local Network: on macOS 15+ the prompt fires for Bonjour, not for
         // plain TCP unicast, so browse a bogus type long enough for TCC to notice.
         let browser = NWBrowser(for: .bonjour(type: "_ptp._tcp.", domain: nil), using: .init())
@@ -44,9 +45,12 @@ struct FujiWirelessMacApp: App {
     }
 
     var body: some Scene {
-        Window("Fuji Wireless", id: "tether") {
+        Window(TetherLink.current.appName, id: "tether") {
             TetherView(tether: tether)
-                .task { permissions.run() }
+                .task {
+                    permissions.run()
+                    if let path = ProcessInfo.processInfo.environment["FUJI_TETHER_DRIVE"] { TetherDrive.run(tether, path: path) }
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1360, height: 860)

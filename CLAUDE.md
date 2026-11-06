@@ -11,8 +11,13 @@ ImageCaptureCore, and Fuji's own protocol over Wi-Fi.
 | `FujiWirelessMac/TetherScreens`, `TetherSetupCard`, `TetherCommands` | The window and menus |
 | `FujiWirelessMac/TetherHotspot` | The Mac's own access point: CoreWLAN host AP mode, a root helper for the gateway address and the system `bootpd` |
 | `FujiXSDK`, `CFujiXSDK` | The FUJIFILM SDK bridge. Its variadic calls must go through C on Apple arm64 |
-| `FujiPTP` | Value labels, DHCP lease reading, saved shot names, small helpers |
+| `FujiWirelessMac/TetherTools` | `TetherLink`, keys and the focus wheel, crops, sequence and preset panels, reading image files |
+| `FujiPTP` | Value labels, DHCP lease reading, saved shot names, ratings, the sequence planner and runner, presets |
 | `fuji-cli` | `xsdk-probe`, the SDK from a terminal |
+
+## Two apps, one binary
+
+`build-app.sh` makes `FujiWireless.app` and the red `FujiUSB.app`. The bundle's `FujiLink` key (or `FUJI_LINK=usb`) picks the link. The USB app never touches the Mac's network, so it is safe to launch from a session running over Wi-Fi; `FujiWireless` is not, because starting it cuts Wi-Fi.
 
 ## Things that cost time to find
 
@@ -26,6 +31,17 @@ ImageCaptureCore, and Fuji's own protocol over Wi-Fi.
 | Mac access point | Internet Sharing is no route here: `com.apple.InternetSharing` is gone and its daemon no longer reads `com.apple.nat.plist`. `CWInterface startHostAPModeWithSSID:...` starts one, and it runs on `ap1`, not `en0`, which goes inactive: gateway, DHCP and captures all belong on `ap1`. Channel 36 works. The SDK only uses interfaces named `en*` (`getNicInfo`) and binds TCP 51560 to that address, so en0 gets `192.168.78.1/32` and the app sends the 51562 broadcast on ap1 and relays 51560. |
 | SDK discovery handshake | Read from `checkReceiveStr` and accepted by the SDK from a fake camera: lines `NOTIFY * HTTP/1.1`, `DSC: <ip>`, `CAMERANAME: <name>`, any line, `MX: 5`, `SERVICE: PCSS/1.0`, otherwise 403. The address comes from `DSC`, not the peer, and the SDK then connects to it on 15740 with no local bind Its security argument is undocumented: 3 and 4 are refused, 2 is open. A camera does associate with it |
 | SDK model table | `XSDK.DAT` must be in the main bundle's `Contents/Resources`. Without it OpenEx silently falls back to FF0000, 51 calls, and most settings answer `API_NOTFOUND` (0x1013). GFX100RF is FF0021. The camera advertises 286 properties in wireless tether mode |
+| SDK over USB | `FTLPTP.dylib` goes through ImageCaptureCore, so the device list fills on the main run loop: a blocked main thread detects nothing, the first Detect only starts it. The camera wants USB TETHER SHOOTING AUTO |
+| SDK over USB, tested on the GFX100RF | Calls belong on a background thread with the main run loop free. Blocking main, even in a quit handler, turns every call into `COMMUNICATION` 0x2001. Liveview 30 fps, 198 MB RAF in 0.6 s, preview 1.6 MB. Prove changes with `fuji-cli xsdk-probe --usb --script file` or `FUJI_TETHER_DRIVE=file` on `FujiUSB` |
+| Exposure mode against writes | Shutter in A or P and aperture in S or P answer `COMBINATION` 0x2003. Each mode keeps its own shutter and aperture |
+| Focus position | Camera reports 545 to 1343 with over-travel 60, yet the lens runs 485 to 1452 and clamps by itself. Do not clamp on this side |
+| Lock buttons | With LOCK BUTTON on Switch, AE-L stays on after release; a second press clears it. AF-L clears on release |
+| Side effects | Turning subject detection on turns face detection and eye AF off, and they stay off when it goes back |
+| Liveview rate | Every SDK call shares one lock and each is a USB round trip, so polling competes with the picture. Polling lives on its own thread with a pause per call, and the frame lives in `TetherLive`, away from `TetherSession`, or every frame rebuilds the window. A polling pass takes seconds, so `merge` drops values from a pass begun before the last write |
+| Call cost over USB | With liveview on: value reads 6 to 10 ms, focus mode 44, focus position 24, capShutter 42, capAperture 130. Liveview tops out at 29 fps whatever its size or quality |
+| Aspect ratio | Taken from the body's dial while in camera priority; PC priority freezes whatever was there and the dial stops counting (dial on 5:4, liveview 65:24 until priority went to 1 and back; connecting the app takes the dial as it stands). Liveview, the JPEG or HEIF and RAF tag 0x115 all follow it. With RAW alone everything stays 4:3 and image size reads a meaningless fixed L 4:3; with a JPEG or HEIF it opens to every size and ratio. Delivered format can still differ from the image format value, which read JPEG over a HEIC |
+| `FORCEMODE_BUSY` 0x1016 | OpenEx answered this for a moment while the dial was being changed, then cleared by itself. `open` tries `SetForceMode`, which has never run: the case passed before it could be exercised |
+| AF frame grid | `CapFocusArea` 0x2235: h -6 to 6, v -4 to 4 at 4:3, narrower under a crop. Pitch is 812 of the sensor's 11648 by 8736 pixels, measured from FocusPixel, v positive upwards. `FujiAFGrid` |
 | `0xD043` | INT16 while every other property in the flash block is UINT16. This is why sign has to be a table and cannot be a rule |
 
 ## What libgphoto2 confirms (2.5.34, `camlibs/ptp2`)

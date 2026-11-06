@@ -135,3 +135,49 @@ struct TetherSetupCard: View {
         }
     }
 }
+
+/// The USB app's first screen. Nothing to press: it watches the cable.
+struct TetherUSBCard: View {
+    @ObservedObject var tether: TetherSession
+    @State private var waitedLong = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text("Connect your camera")
+                .font(.system(size: 24, weight: .semibold)).foregroundStyle(TetherTheme.text)
+            VStack(alignment: .leading, spacing: 12) {
+                step(1, "On the camera, set CONNECTION MODE to USB TETHER SHOOTING AUTO.")
+                step(2, "Plug in the cable and turn the camera on.")
+            }
+            if tether.userStopped {
+                Button("Connect") { tether.searchAgain() }.buttonStyle(PrimaryButtonStyle())
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Waiting for the camera").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
+                }
+                if waitedLong {
+                    Text("Still nothing. Quit Photos and Image Capture if they are open: they can hold the camera. A hub or a charge-only cable also hides it.")
+                        .font(.system(size: 11)).foregroundStyle(TetherTheme.text3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .onAppear { tether.searchInBackground() }
+        .task {
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            if !Task.isCancelled { waitedLong = true }
+        }
+    }
+
+    private func step(_ n: Int, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text("\(n)").font(.system(size: 12, weight: .semibold)).foregroundStyle(TetherTheme.text2)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(TetherTheme.control))
+            Text(text).font(.system(size: 13)).foregroundStyle(TetherTheme.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 2)
+        }
+    }
+}

@@ -320,7 +320,13 @@ struct TetherConnectView: View {
     }
 
     private var setup: some View {
-        TetherSetupCard(tether: tether, hotspot: tether.hotspot)
+        Group {
+            if tether.isUSB {
+                TetherUSBCard(tether: tether)
+            } else {
+                TetherSetupCard(tether: tether, hotspot: tether.hotspot)
+            }
+        }
     }
 
     private var searching: some View {
@@ -329,9 +335,9 @@ struct TetherConnectView: View {
             VStack(spacing: 4) {
                 Text("Looking for your camera")
                     .font(.system(size: 17, weight: .semibold)).foregroundStyle(TetherTheme.text)
-                Text("Searching this network").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
+                Text(tether.isUSB ? "Checking the USB cable" : "Searching this network").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
             }
-            if let attempt, attempt >= 3 {
+            if let attempt, attempt >= 3, !tether.isUSB {
                 VStack(alignment: .leading, spacing: 10) {
                     hint(TetherTheme.bad, "Blinking red", "It can't find the network. Recheck the name and password. On an iPhone, keep the hotspot screen open.")
                     hint(TetherTheme.accent, "Blinking orange", "It is ready. The app is still trying to reach it.")
@@ -371,7 +377,7 @@ struct TetherShootingView: View {
 
     private static let dialIDs = ["shutter", "aperture", "iso", "ev"]
     private var dials: [XSDKControl] { Self.dialIDs.compactMap { id in XSDKControl.all.first { $0.id == id } } }
-    private var others: [XSDKControl] { XSDKControl.all.filter { !Self.dialIDs.contains($0.id) } }
+    private var others: [XSDKControl] { XSDKControl.all.filter { !Self.dialIDs.contains($0.id) && !["ae", "focus"].contains($0.id) } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -393,13 +399,13 @@ struct TetherShootingView: View {
             }
             .animation(.easeOut(duration: 0.2), value: showInspector)
         }
-        .background(keyboard)
+        .background(TetherKeys(handle: press))
     }
 
     private var captureBar: some View {
         HStack(spacing: 0) {
             Spacer(minLength: 0)
-            modeBadge.padding(.trailing, 14)
+            modeStrips.padding(.trailing, 14)
             HStack(spacing: 2) {
                 ForEach(Array(dials.enumerated()), id: \.element.id) { index, control in
                     TetherDial(control: control,
@@ -422,15 +428,24 @@ struct TetherShootingView: View {
         .overlay(alignment: .top) { Rectangle().fill(TetherTheme.line).frame(height: 1) }
     }
 
-    /// M / A / S / P, the way the camera's own display leads with it.
-    private var modeBadge: some View {
-        let control = XSDKControl.all.first { $0.id == "ae" }
-        let value = control.flatMap { tether.controls[$0.id]?.value }
-        return Text(value.flatMap { v in control?.label(v) }.map { String($0.prefix(1)) } ?? "–")
-            .font(.system(size: 19, weight: .semibold, design: .rounded))
-            .foregroundStyle(TetherTheme.text)
-            .frame(width: 42, height: 42)
-            .background(RoundedRectangle(cornerRadius: 9).fill(TetherTheme.control))
+    /// Exposure and focus mode, one click each, beside what they govern.
+    private var modeStrips: some View {
+        VStack(spacing: 5) {
+            strip("ae", order: [1, 3, 4, 6])
+            strip("focus", order: [0x8001, 0x8002, 1])
+        }
+        .frame(width: 128)
+    }
+
+    private func strip(_ id: String, order: [Int]) -> some View {
+        let control = XSDKControl.all.first { $0.id == id }
+        let state = tether.controls[id]
+        let offered = order.filter { state?.options.contains($0) ?? false }
+        return TetherModeStrip(values: offered.isEmpty ? order : offered,
+                               shown: tether.pending[id] ?? state?.value,
+                               isBlocked: tether.isBlocked || offered.isEmpty,
+                               label: { control?.label($0) ?? "" },
+                               pick: { value in if let control { tether.set(control, to: value) } })
     }
 
     private var afButton: some View {
@@ -465,18 +480,68 @@ struct TetherShootingView: View {
         .help("Take a picture (⌘Return)")
     }
 
-    /// Plain arrows move the selected dial; shooting needs ⌘ so that a stray
-    /// key press never takes a picture.
-    private var keyboard: some View {
-        ZStack {
-            Button("") { selectedDial = (selectedDial + 3) % 4 }.keyboardShortcut(.leftArrow, modifiers: [])
-            Button("") { selectedDial = (selectedDial + 1) % 4 }.keyboardShortcut(.rightArrow, modifiers: [])
-            Button("") { tether.step(dials[selectedDial], by: 1) }.keyboardShortcut(.upArrow, modifiers: [])
-            Button("") { tether.step(dials[selectedDial], by: -1) }.keyboardShortcut(.downArrow, modifiers: [])
-            Button("") { tether.reviewShotID = nil }.keyboardShortcut(.escape, modifiers: [])
+    /// Plain arrows move the selected dial, or the shot under review; shooting
+    /// needs ⌘ so that a stray key press never takes a picture.
+    private func press(_ event: NSEvent) -> Bool {
+        let reviewing = tether.reviewShotID != nil
+        switch event.keyCode {
+        case 123:
+            if reviewing { tether.reviewStep(-1) } else { selectedDial = (selectedDial + 3) % 4 }
+        case 124:
+            if reviewing { tether.reviewStep(1) } else { selectedDial = (selectedDial + 1) % 4 }
+        case 126:
+            if !reviewing { tether.step(dials[selectedDial], by: 1) }
+        case 125:
+            if !reviewing { tether.step(dials[selectedDial], by: -1) }
+        case 53:
+            guard reviewing else { return false }
+            tether.reviewShotID = nil
+            tether.compareShotID = nil
+        case 51, 117:
+            guard let id = tether.reviewShotID else { return false }
+            tether.trash(id)
+        default:
+            guard reviewing, let id = tether.reviewShotID, let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
+            tether.keepReviewOpen()
+            switch key {
+            case "0": tether.rate(id, 0)
+            case "1", "2", "3", "4", "5": tether.rate(id, Int(key)!)
+            case "x": tether.rate(id, -1)
+            case "c": tether.compareShotID = tether.compareShotID == nil ? id : nil
+            default: return false
+            }
         }
-        .opacity(0)
-        .allowsHitTesting(false)
+        return true
+    }
+}
+
+/// A row of choices where the current one is always in view.
+private struct TetherModeStrip: View {
+    let values: [Int]
+    let shown: Int?
+    let isBlocked: Bool
+    let label: (Int) -> String
+    let pick: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(values, id: \.self) { value in
+                let on = shown == value
+                Button { if !on { pick(value) } } label: {
+                    Text(label(value))
+                        .font(.system(size: 11, weight: on ? .bold : .medium, design: .rounded))
+                        .foregroundStyle(on ? Color.black : TetherTheme.text2)
+                        .frame(maxWidth: .infinity).frame(height: 26)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(on ? TetherTheme.text : .clear))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isBlocked)
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 7).fill(TetherTheme.control))
+        .opacity(isBlocked ? 0.55 : 1)
     }
 }
 
@@ -532,10 +597,7 @@ private struct TetherTopBar: View {
                 status("sdcard", space, tint: TetherTheme.text2)
             }
             if tether.buffered > 0 { status("square.stack.3d.down.right", "\(tether.buffered)", tint: TetherTheme.accent) }
-            if tether.fps > 0 {
-                Text(String(format: "%.0f fps", tether.fps))
-                    .font(.system(size: 11)).monospacedDigit().foregroundStyle(TetherTheme.text3)
-            }
+            TetherFPSLabel(pulse: tether.pulse)
             Spacer()
             HStack(spacing: 2) {
                 ForEach(TetherOverlay.allCases.filter { $0 != .histogram }) { overlay in
@@ -543,6 +605,7 @@ private struct TetherTopBar: View {
                         if tether.overlays.contains(overlay) { tether.overlays.remove(overlay) } else { tether.overlays.insert(overlay) }
                     }
                 }
+                frameMenu
                 IconButton(symbol: "photo.on.rectangle", isOn: tether.autoReview, help: "Show each shot after taking it") {
                     tether.autoReview.toggle()
                 }
@@ -555,6 +618,34 @@ private struct TetherTopBar: View {
         .frame(height: 52)
         .background(TetherTheme.panel)
         .overlay(alignment: .bottom) { Rectangle().fill(TetherTheme.line).frame(height: 1) }
+    }
+
+    /// Crops and the lined-up overlay are one question: what frames this shot.
+    private var frameMenu: some View {
+        Menu {
+            Picker("Crop", selection: $tether.cropMask) {
+                ForEach(TetherCropMask.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.inline)
+            if tether.ghostShotID != nil {
+                Divider()
+                Picker("Overlay", selection: $tether.ghostOpacity) {
+                    ForEach([0.2, 0.4, 0.6, 0.8], id: \.self) { Text("\(Int($0 * 100))%").tag($0) }
+                }
+                .pickerStyle(.inline)
+                Button("Remove Overlay") { tether.ghostShotID = nil }
+            }
+        } label: {
+            Image(systemName: "crop")
+                .font(.system(size: 13))
+                .foregroundStyle(tether.cropMask != .off || tether.ghostShotID != nil ? TetherTheme.accent : TetherTheme.text2)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .tint(tether.cropMask != .off || tether.ghostShotID != nil ? TetherTheme.accent : TetherTheme.text2)
+        .fixedSize()
+        .frame(width: 30, height: 28)
+        .help("Crop and overlay")
     }
 
     private func status(_ symbol: String, _ value: String, tint: Color) -> some View {
@@ -579,22 +670,12 @@ struct TetherPreview: View {
         }
     }
 
-    private var shown: NSImage? {
-        guard let frame = tether.frame else { return nil }
-        let peaking = tether.overlays.contains(.peaking)
-        let zebra = tether.overlays.contains(.zebra)
-        let shadow = tether.overlays.contains(.shadowZebra)
-        guard peaking || zebra || shadow else { return frame }
-        return ProcessedLiveview.applyEffects(frame, zebra: zebra, shadowZebra: shadow, peaking: peaking) ?? frame
-    }
-
     var body: some View {
         GeometryReader { geo in
-            let rect = fit(tether.frame?.size, in: geo.size)
+            let rect = tetherFit(tether.frameSize, in: geo.size)
             ZStack(alignment: .topLeading) {
-                if let image = shown {
-                    Image(nsImage: image)
-                        .resizable().interpolation(.medium)
+                if tether.frameSize != nil {
+                    TetherLiveImage(live: tether.live, overlays: tether.overlays)
                         .frame(width: rect.width, height: rect.height)
                         .position(x: rect.midX, y: rect.midY)
                 } else {
@@ -604,8 +685,12 @@ struct TetherPreview: View {
                     }
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
                 }
-                if tether.frame != nil {
+                if tether.frameSize != nil {
                     Group {
+                        if let id = tether.ghostShotID, let ghost = tether.shots.first(where: { $0.id == id })?.preview {
+                            Image(nsImage: ghost).resizable().opacity(tether.ghostOpacity)
+                        }
+                        if let ratio = tether.cropMask.ratio { TetherCropOverlay(ratio: ratio, label: tether.cropMask.label) }
                         if tether.overlays.contains(.grid) { RuleOfThirdsOverlay() }
                         if tether.overlays.contains(.center) { CenterMarkerOverlay() }
                     }
@@ -614,13 +699,14 @@ struct TetherPreview: View {
                     .allowsHitTesting(false)
                 }
                 if let box = tether.afBox {
-                    AFMark(x: (Double(box.h + 4) - 0.5) / 7, y: (Double(4 - box.v) - 0.5) / 7, color: afColor, imageRect: rect)
+                    let at = FujiAFGrid.point(h: box.h, v: box.v, aspect: tether.frameAspect)
+                    AFMark(x: at.x, y: at.y, color: afColor, imageRect: rect)
                 }
                 ForEach(Array(tether.faces.enumerated()), id: \.offset) { _, face in
                     FaceMark(face: face, imageRect: rect)
                 }
-                if histogramOnPicture, tether.overlays.contains(.histogram), tether.frame != nil {
-                    HistogramOverlay(image: tether.frame)
+                if histogramOnPicture, tether.overlays.contains(.histogram), tether.frameSize != nil {
+                    TetherPulseHistogram(pulse: tether.pulse, onPicture: true)
                         .frame(width: 180, height: 90)
                         .position(x: rect.maxX - 100, y: rect.maxY - 55)
                         .allowsHitTesting(false)
@@ -633,10 +719,13 @@ struct TetherPreview: View {
             }
             .overlay(alignment: .bottom) { transferPill }
             .overlay(alignment: .bottom) {
-                if tether.frame != nil, tether.transfer == nil {
+                if tether.run != nil || tether.bulbEnds != nil {
+                    if tether.transfer == nil { TetherRunPill(tether: tether).padding(.bottom, 26) }
+                } else if tether.frameSize != nil, tether.transfer == nil {
                     TetherFocusPill(tether: tether).padding(.bottom, 26)
                 }
             }
+            .background(TetherFocusWheel(isActive: tether.frameSize != nil && tether.reviewShotID == nil) { tether.nudgeFocus(steps: $0) })
             .overlay { reconnectLayer }
             .overlay {
                 // The camera's blackout: the shot is felt before it arrives.
@@ -659,14 +748,6 @@ struct TetherPreview: View {
             blackout = 0.92
             withAnimation(.easeOut(duration: 0.22)) { blackout = 0 }
         }
-    }
-
-    private func fit(_ size: CGSize?, in box: CGSize) -> CGRect {
-        guard let size, size.width > 0, size.height > 0 else { return .zero }
-        let inner = CGSize(width: box.width - 32, height: box.height - 32)
-        let scale = min(inner.width / size.width, inner.height / size.height)
-        let w = size.width * scale, h = size.height * scale
-        return CGRect(x: (box.width - w) / 2, y: (box.height - h) / 2, width: w, height: h)
     }
 
     /// A full-file read holds the SDK, so the picture really does stop.
@@ -692,7 +773,7 @@ struct TetherPreview: View {
                 VStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("Reconnecting").font(.system(size: 15, weight: .semibold)).foregroundStyle(TetherTheme.text)
-                    Text("Attempt \(attempt). Check that the camera is on and the hotspot is up.")
+                    Text("Attempt \(attempt). " + (tether.isUSB ? "Check that the camera is on and the cable is in." : "Check that the camera is on and the hotspot is up."))
                         .font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
                     Button("Stop") { tether.cancelSearch() }
                         .buttonStyle(.plain)
@@ -786,67 +867,175 @@ private struct AFMark: View {
     }
 }
 
-/// Large look at a shot, with a click to see it at full pixels.
+/// Large look at a shot. A click goes to full pixels at that spot; with a
+/// shot held for comparing, both sides move together.
 private struct TetherReview: View {
     @ObservedObject var tether: TetherSession
     let shot: TetherShot
-    @State private var zoomed = false
-    @State private var fullImage: NSImage?
+    /// Where full-pixel view is centred, as a fraction of the picture.
+    @State private var zoom: CGPoint?
+    @State private var summary: String?
 
-    private var image: NSImage? { fullImage ?? shot.preview }
+    private var held: TetherShot? {
+        guard let id = tether.compareShotID, id != shot.id else { return nil }
+        return tether.shots.first { $0.id == id }
+    }
 
     var body: some View {
-        ZStack(alignment: .top) {
+        ZStack(alignment: .bottom) {
             TetherTheme.canvas
-            if let image {
-                if zoomed, let rep = image.representations.first {
-                    ScrollView([.horizontal, .vertical]) {
-                        Image(nsImage: image)
-                            .resizable()
-                            .frame(width: CGFloat(rep.pixelsWide), height: CGFloat(rep.pixelsHigh))
-                    }
-                    .onTapGesture { zoomed = false }
-                } else {
-                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
-                        .padding(16)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .onTapGesture {
-                            tether.keepReviewOpen()
-                            zoomed = true
-                        }
-                }
-            } else {
-                Text("No preview for this shot").font(.system(size: 13)).foregroundStyle(TetherTheme.text3)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
             HStack(spacing: 2) {
-                if shot.isStillArriving {
-                    ProgressView().controlSize(.small).padding(.horizontal, 6)
-                    Text(tether.saveTarget == .card ? "Preview" : "Full file arriving")
-                        .font(.system(size: 11)).foregroundStyle(TetherTheme.text2).padding(.trailing, 6)
+                if let held {
+                    TetherReviewPane(tether: tether, shot: held, zoom: $zoom)
                 }
-                if let file = shot.files.first {
-                    Text(file.deletingPathExtension().lastPathComponent)
-                        .font(.system(size: 11, weight: .medium)).monospacedDigit()
-                        .foregroundStyle(TetherTheme.text2).padding(.horizontal, 8)
-                    IconButton(symbol: "folder", help: "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
-                }
-                IconButton(symbol: zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                           help: "Actual pixels") {
-                    tether.keepReviewOpen()
-                    zoomed.toggle()
-                }
-                IconButton(symbol: "xmark", help: "Back to liveview (Esc)") { tether.reviewShotID = nil }
+                TetherReviewPane(tether: tether, shot: shot, zoom: $zoom)
             }
-            .padding(3)
-            .background(Capsule().fill(TetherTheme.panel.opacity(0.94)))
-            .overlay(Capsule().stroke(TetherTheme.line))
-            .padding(.top, 26)
+            bar
         }
         .task(id: shot.files.count) {
-            guard let jpeg = shot.files.first(where: { $0.pathExtension == "JPG" }) else { return }
-            fullImage = await Task.detached { NSImage(contentsOf: jpeg) }.value
+            guard let file = shot.files.first else { return }
+            summary = await Task.detached { TetherImages.summary(file) }.value
         }
+    }
+
+    private var bar: some View {
+        HStack(spacing: 2) {
+            IconButton(symbol: "chevron.left", help: "Newer (←)") { tether.reviewStep(-1) }
+            if shot.isStillArriving {
+                ProgressView().controlSize(.small).padding(.horizontal, 6)
+                Text(tether.saveTarget == .card ? "Preview" : "Full file arriving")
+                    .font(.system(size: 11)).foregroundStyle(TetherTheme.text2).padding(.trailing, 6)
+            }
+            if let file = shot.files.first {
+                Text(file.deletingPathExtension().lastPathComponent)
+                    .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                    .foregroundStyle(TetherTheme.text2).padding(.leading, 6)
+            }
+            if let summary {
+                Text(summary).font(.system(size: 11)).monospacedDigit()
+                    .foregroundStyle(TetherTheme.text3).padding(.horizontal, 8)
+            }
+            HStack(spacing: 0) {
+                ForEach(1...5, id: \.self) { n in
+                    Button { tether.keepReviewOpen(); tether.rate(shot.id, n) } label: {
+                        Image(systemName: shot.rating >= n ? "star.fill" : "star")
+                            .font(.system(size: 11))
+                            .foregroundStyle(shot.rating >= n ? TetherTheme.accent : TetherTheme.text3)
+                            .frame(width: 20, height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("\(n) star\(n == 1 ? "" : "s") (\(n))")
+                }
+            }
+            IconButton(symbol: "xmark.circle", isOn: shot.rating == -1, help: "Reject (X)") {
+                tether.keepReviewOpen()
+                tether.rate(shot.id, -1)
+            }
+            Rectangle().fill(TetherTheme.line).frame(width: 1, height: 18).padding(.horizontal, 4)
+            IconButton(symbol: "rectangle.split.2x1", isOn: tether.compareShotID != nil, help: "Hold this shot to compare (C)") {
+                tether.keepReviewOpen()
+                tether.compareShotID = tether.compareShotID == nil ? shot.id : nil
+            }
+            IconButton(symbol: "square.2.layers.3d", isOn: tether.ghostShotID == shot.id, help: "Lay over the liveview") {
+                tether.ghostShotID = tether.ghostShotID == shot.id ? nil : shot.id
+                if tether.ghostShotID != nil { tether.reviewShotID = nil }
+            }
+            if let file = shot.files.first {
+                IconButton(symbol: "folder", help: "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+                IconButton(symbol: "trash", help: "Move to Trash (Delete)") { tether.trash(shot.id) }
+            }
+            IconButton(symbol: "chevron.right", help: "Older (→)") { tether.reviewStep(1) }
+            IconButton(symbol: "xmark", help: "Back to liveview (Esc)") {
+                tether.reviewShotID = nil
+                tether.compareShotID = nil
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(TetherTheme.panel.opacity(0.94)))
+        .overlay(Capsule().stroke(TetherTheme.line))
+        .padding(.bottom, 26)
+    }
+}
+
+private struct TetherReviewPane: View {
+    @ObservedObject var tether: TetherSession
+    let shot: TetherShot
+    @Binding var zoom: CGPoint?
+    @State private var full: NSImage?
+    @State private var clipped: NSImage?
+    @State private var dragBase: CGPoint?
+
+    private var image: NSImage? { full ?? shot.preview }
+    private var showClipping: Bool { tether.overlays.contains(.zebra) }
+
+    private var pixels: CGSize? {
+        guard let rep = image?.representations.first, rep.pixelsWide > 0 else { return image?.size }
+        return CGSize(width: rep.pixelsWide, height: rep.pixelsHigh)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let rect = tetherFit(pixels, in: geo.size)
+            ZStack {
+                if let image, let pixels {
+                    if let zoom {
+                        let c = centred(zoom, pixels, geo.size)
+                        Image(nsImage: image).resizable()
+                            .frame(width: pixels.width, height: pixels.height)
+                            .position(x: geo.size.width / 2 + (0.5 - c.x) * pixels.width,
+                                      y: geo.size.height / 2 + (0.5 - c.y) * pixels.height)
+                    } else {
+                        Image(nsImage: clipped ?? image).resizable()
+                            .frame(width: rect.width, height: rect.height)
+                            .position(x: rect.midX, y: rect.midY)
+                        if shot.rating == -1 { Color.black.opacity(0.45).frame(width: rect.width, height: rect.height).position(x: rect.midX, y: rect.midY) }
+                    }
+                } else {
+                    Text("No preview for this shot").font(.system(size: 13)).foregroundStyle(TetherTheme.text3)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 4).onChanged { value in
+                guard let z = zoom, let pixels else { return }
+                let base = dragBase ?? z
+                dragBase = base
+                zoom = centred(CGPoint(x: base.x - value.translation.width / pixels.width,
+                                       y: base.y - value.translation.height / pixels.height), pixels, geo.size)
+            }.onEnded { _ in dragBase = nil })
+            .onTapGesture { point in
+                tether.keepReviewOpen()
+                if zoom != nil {
+                    zoom = nil
+                } else if rect.width > 0, rect.contains(point) {
+                    zoom = CGPoint(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
+                }
+            }
+        }
+        .task(id: shot.files.count) {
+            let files = shot.files
+            guard !files.isEmpty else { return }
+            full = await Task.detached { TetherImages.quickest(files) }.value
+            if let sharper = await Task.detached(operation: { TetherImages.sharpest(files) }).value { full = sharper }
+        }
+        .task(id: "\(showClipping)\(shot.files.count)") {
+            guard showClipping else { clipped = nil; return }
+            let files = shot.files, preview = shot.preview
+            clipped = await Task.detached { () -> NSImage? in
+                guard let base = files.first.flatMap({ TetherImages.thumbnail($0, side: 2400) }) ?? preview else { return nil }
+                return ProcessedLiveview.applyEffects(base, zebra: true, peaking: false)
+            }.value
+        }
+    }
+
+    /// Stops the picture's edge at the pane's edge.
+    private func centred(_ point: CGPoint, _ pixels: CGSize, _ pane: CGSize) -> CGPoint {
+        func clamp(_ v: CGFloat, _ whole: CGFloat, _ view: CGFloat) -> CGFloat {
+            let half = min(0.5, view / whole / 2)
+            return min(1 - half, max(half, v))
+        }
+        return CGPoint(x: clamp(point.x, pixels.width, pane.width), y: clamp(point.y, pixels.height, pane.height))
     }
 }
 
@@ -867,6 +1056,7 @@ struct TetherFilmstrip: View {
                             Button { tether.review(shot.id) } label: { thumb(shot) }
                                 .buttonStyle(.plain)
                                 .contextMenu { menu(shot) }
+                                .onDrag { shot.files.last.flatMap { NSItemProvider(contentsOf: $0) } ?? NSItemProvider() }
                                 .transition(.scale(scale: 0.85).combined(with: .opacity))
                         }
                     }
@@ -884,6 +1074,13 @@ struct TetherFilmstrip: View {
         if let file = shot.files.first {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(shot.files) }
             Button("Open") { NSWorkspace.shared.open(file) }
+            Divider()
+        }
+        Button(tether.ghostShotID == shot.id ? "Remove Overlay" : "Lay Over Liveview") {
+            tether.ghostShotID = tether.ghostShotID == shot.id ? nil : shot.id
+        }
+        if !shot.files.isEmpty {
+            Button("Move to Trash") { tether.trash(shot.id) }
         }
     }
 
@@ -917,6 +1114,20 @@ struct TetherFilmstrip: View {
                     .background(RoundedRectangle(cornerRadius: 2).fill(Color.black.opacity(0.6)))
                     .padding(3)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            }
+            if shot.rating > 0 {
+                HStack(spacing: 1) {
+                    Image(systemName: "star.fill").font(.system(size: 7))
+                    Text("\(shot.rating)").font(.system(size: 8, weight: .semibold))
+                }
+                .foregroundStyle(TetherTheme.accent)
+                .padding(.horizontal, 3).padding(.vertical, 1)
+                .background(RoundedRectangle(cornerRadius: 2).fill(Color.black.opacity(0.6)))
+                .padding(3)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            } else if shot.rating == -1 {
+                Color.black.opacity(0.5).clipShape(RoundedRectangle(cornerRadius: 3))
+                Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(TetherTheme.text2)
             }
         }
         .frame(width: 90, height: 60)
@@ -1044,6 +1255,49 @@ private struct TetherDial: View {
 
 /// RGB curves that add up to white where channels agree, with thirds rules
 /// and a lit corner when shadows or highlights clip.
+/// Just the picture, so a new frame touches nothing else.
+private struct TetherLiveImage: View {
+    @ObservedObject var live: TetherLive
+    let overlays: Set<TetherOverlay>
+
+    private var shown: NSImage? {
+        guard let frame = live.frame else { return nil }
+        let peaking = overlays.contains(.peaking)
+        let zebra = overlays.contains(.zebra)
+        let shadow = overlays.contains(.shadowZebra)
+        guard peaking || zebra || shadow else { return frame }
+        return ProcessedLiveview.applyEffects(frame, zebra: zebra, shadowZebra: shadow, peaking: peaking) ?? frame
+    }
+
+    var body: some View {
+        if let image = shown { Image(nsImage: image).resizable().interpolation(.medium) }
+    }
+}
+
+private struct TetherFPSLabel: View {
+    @ObservedObject var pulse: TetherPulse
+
+    var body: some View {
+        if pulse.fps > 0 {
+            Text(String(format: "%.0f fps", pulse.fps))
+                .font(.system(size: 11)).monospacedDigit().foregroundStyle(TetherTheme.text3)
+        }
+    }
+}
+
+private struct TetherPulseHistogram: View {
+    @ObservedObject var pulse: TetherPulse
+    let onPicture: Bool
+
+    var body: some View {
+        if onPicture {
+            HistogramOverlay(image: pulse.slowFrame)
+        } else {
+            TetherHistogram(image: pulse.slowFrame)
+        }
+    }
+}
+
 private struct TetherHistogram: View {
     let image: NSImage?
 
@@ -1213,8 +1467,8 @@ struct TetherInspector: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if tether.overlays.contains(.histogram), tether.frame != nil {
-                    TetherHistogram(image: tether.frame)
+                if tether.overlays.contains(.histogram), tether.frameSize != nil {
+                    TetherPulseHistogram(pulse: tether.pulse, onPicture: false)
                         .frame(height: 112)
                         .padding(12)
                     divider
@@ -1233,8 +1487,26 @@ struct TetherInspector: View {
                 let exposure = available(.exposure) + available(.shooting)
                 if !exposure.isEmpty {
                     divider
-                    section("Shooting") { rows(exposure) }
+                    section("Shooting") {
+                        rows(exposure)
+                        lockChips
+                    }
                 }
+                if tether.controls["shutter"]?.value == -1 {
+                    divider
+                    section("Long exposure") {
+                        TetherStepperRow(name: "Time", shown: "\(tether.bulbSeconds / 60)' \(tether.bulbSeconds % 60)\"",
+                                         down: { tether.bulbSeconds = max(1, tether.bulbSeconds - (tether.bulbSeconds > 60 ? 30 : 5)) },
+                                         up: { tether.bulbSeconds = min(3600, tether.bulbSeconds + (tether.bulbSeconds >= 60 ? 30 : 5)) })
+                        wideButton(tether.bulbEnds == nil ? "Expose" : "Stop") {
+                            if tether.bulbEnds == nil { tether.startBulb() } else { tether.stopBulb() }
+                        }
+                    }
+                }
+                divider
+                section("Sequence") { TetherSequencePanel(tether: tether) }
+                divider
+                section("Presets") { TetherPresetsPanel(tether: tether) }
                 let look = available(.look)
                 if !look.isEmpty {
                     divider
@@ -1252,14 +1524,9 @@ struct TetherInspector: View {
                     }
                     .help("Dials and buttons on the camera stop working while this is on.")
                     rows(available(.camera))
-                    if let count = tether.shutterCount {
-                        HStack {
-                            Text("Shutter count").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
-                            Spacer()
-                            Text(count.formatted()).font(.system(size: 12, weight: .medium)).monospacedDigit()
-                                .foregroundStyle(TetherTheme.text)
-                        }
-                    }
+                    if let count = tether.shutterCount { fact("Shutter count", count.formatted()) }
+                    if let lens = tether.lensName { fact("Lens", lens) }
+                    if let firmware = tether.firmware { fact("Firmware", firmware) }
                     HStack {
                         Text("Clock").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
                         Spacer()
@@ -1282,6 +1549,47 @@ struct TetherInspector: View {
         }
         .scrollIndicators(.never)
         .background(TetherTheme.panel)
+    }
+
+    private func fact(_ name: String, _ value: String) -> some View {
+        HStack {
+            Text(name).font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
+            Spacer(minLength: 8)
+            Text(value).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                .foregroundStyle(TetherTheme.text).lineLimit(1).truncationMode(.middle)
+        }
+    }
+
+    private func wideButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(TetherTheme.text)
+                .frame(maxWidth: .infinity).frame(height: 28)
+                .background(RoundedRectangle(cornerRadius: 6).fill(TetherTheme.control))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// The body's AE-L, AF-L and WB lock.
+    private var lockChips: some View {
+        HStack(spacing: 4) {
+            chip("AE-L", tether.locks?.exposure == true) { tether.toggle(.exposure) }
+            chip("AF-L", tether.locks?.focus == true) { tether.toggle(.focus) }
+            chip("WB-L", tether.locks?.whiteBalance == true) { tether.toggle(.whiteBalance) }
+        }
+        .padding(.top, 6)
+    }
+
+    private func chip(_ title: String, _ on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(on ? Color.black : TetherTheme.text2)
+                .frame(maxWidth: .infinity).frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: 5).fill(on ? TetherTheme.accent : TetherTheme.control))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(tether.isBlocked)
     }
 
     private func field(_ name: String, _ text: Binding<String>, submit: @escaping () -> Void) -> some View {
@@ -1328,6 +1636,9 @@ struct TetherInspector: View {
                         .buttonStyle(.plain)
                         .font(.system(size: 12)).foregroundStyle(TetherTheme.text2).lineLimit(1)
                         .help(tether.saveFolder.path)
+                    if let free = tether.macSpace {
+                        Text(free).font(.system(size: 11)).monospacedDigit().foregroundStyle(TetherTheme.text3)
+                    }
                     Spacer()
                     Button("Change") { tether.chooseFolder() }
                         .buttonStyle(.plain)
@@ -1340,7 +1651,15 @@ struct TetherInspector: View {
     /// Settings the camera does not answer for are left out rather than
     /// shown as dead rows.
     private func available(_ group: XSDKControl.Group) -> [XSDKControl] {
-        controls.filter { $0.group == group && tether.controls[$0.id]?.value != nil }
+        controls.filter { control in
+            // No options at all means it does not apply right now, like
+            // color temperature outside Kelvin white balance.
+            guard control.group == group, let state = tether.controls[control.id], state.value != nil else { return false }
+            // With RAW alone these two read a fixed L 4:3 and JPEG that say
+            // nothing. With a JPEG or HEIF they open up and mean what they say.
+            if ["imagesize", "imageformat"].contains(control.id), state.options.count < 2 { return false }
+            return !state.options.isEmpty
+        }
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
@@ -1424,7 +1743,8 @@ enum TetherRender {
         let dir = URL(fileURLWithPath: folder)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let photo = ProcessInfo.processInfo.environment["FUJI_TETHER_RENDER_PHOTO"].flatMap { NSImage(contentsOfFile: $0) }
-        let size = CGSize(width: 1360, height: 860)
+        let height = ProcessInfo.processInfo.environment["FUJI_TETHER_RENDER_HEIGHT"].flatMap(Double.init) ?? 860
+        let size = CGSize(width: 1360, height: height)
         if let shot = ProcessInfo.processInfo.environment["FUJI_TETHER_CHROME"] {
             chrome(shot: shot, photo: photo, size: size)
             return
@@ -1481,12 +1801,47 @@ enum TetherRender {
         pump(0.4)
         print("autoReview toggled by a click in the title bar:", session.autoReview != before)
         click(window, at: CGPoint(x: size.width - 10 - 30 - 30 - 13 - 15, y: window.frame.height - 26))
+        keys(window, session)
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         task.arguments = ["-x", "-o", "-l", "\(window.windowNumber)", shot]
         try? task.run()
         task.waitUntilExit()
         window.orderOut(nil)
+    }
+
+    /// Keys rate and step while reviewing, and leave a text field alone.
+    private static func keys(_ window: NSWindow, _ session: TetherSession) {
+        func press(_ text: String, code: UInt16) {
+            guard let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, characters: text,
+                                           charactersIgnoringModifiers: text, isARepeat: false, keyCode: code) else { return }
+            NSApplication.shared.postEvent(e, atStart: false)
+            pump(0.2)
+        }
+        let first = session.shots[0].id
+        session.review(first)
+        pump(0.3)
+        press("4", code: 21)
+        print("key 4 rated the shot:", session.shots[0].rating == 4)
+        press("\u{F703}", code: 124)
+        print("right arrow moved to the next shot:", session.reviewShotID == session.shots[1].id)
+        session.reviewShotID = first
+        pump(0.2)
+        press("\u{1B}", code: 53)
+        print("escape closed review:", session.reviewShotID == nil)
+        let field = NSTextField(frame: CGRect(x: 0, y: 0, width: 80, height: 20))
+        window.contentView?.addSubview(field)
+        window.makeFirstResponder(field)
+        pump(0.2)
+        session.review(first)
+        pump(0.2)
+        let before = session.shots[0].rating
+        window.makeFirstResponder(field)
+        pump(0.2)
+        press("2", code: 19)
+        print("typing in a field left the rating alone:", session.shots[0].rating == before, "field:", field.stringValue)
+        field.removeFromSuperview()
     }
 
     private static func click(_ window: NSWindow, at point: CGPoint) {

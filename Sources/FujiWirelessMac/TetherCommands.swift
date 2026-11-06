@@ -25,6 +25,13 @@ struct TetherCommands: Commands {
                 .keyboardShortcut("]", modifiers: [.command])
                 .disabled(!isConnected)
             Divider()
+            Button(tether.run == nil ? "Start Sequence" : "Stop Sequence") {
+                if tether.run == nil { tether.startSequence() } else { tether.stopSequence() }
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(!isConnected)
+            Button("Measure White Balance") { tether.measureWhiteBalance() }.disabled(!isConnected)
+            Divider()
             Button("Disconnect") { tether.disconnect() }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
                 .disabled(!isConnected)
@@ -33,10 +40,16 @@ struct TetherCommands: Commands {
             Button("Reset Shooting Menu…") { tether.resetShootingSettings() }.disabled(!isConnected)
             Button("Turn Off Camera…") { tether.turnOffCamera() }.disabled(!isConnected)
             Divider()
-            Button("Turn Off Network") { tether.hotspot.stop() }
+            Button("Save Camera Settings…") { tether.backupCamera() }.disabled(!isConnected)
+            Button("Restore Camera Settings…") { tether.restoreCamera() }.disabled(!isConnected)
+            Divider()
+            if !tether.isUSB { Button("Turn Off Network") { tether.hotspot.stop() } }
             Button("Open Save Folder") { NSWorkspace.shared.open(tether.saveFolder) }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
             Button("Change Save Folder…") { tether.chooseFolder() }
+            Button("New Session…") { tether.newSession() }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("Copy Rated Shots to Selects") { tether.copySelects() }
         }
         CommandGroup(after: .toolbar) {
             ForEach(TetherOverlay.allCases) { overlay in
