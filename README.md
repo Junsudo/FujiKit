@@ -28,7 +28,7 @@ gives the access point its address.
 | `Sources/FujiWirelessMac/` | the SwiftUI app: tether session, screens, hotspot, menus |
 | `Sources/FujiXSDK/`, `Sources/CFujiXSDK/` | bridge to the FUJIFILM SDK; variadic SDK calls go through C |
 | `Vendor/FujiXSDK/` | the SDK runtime and headers |
-| `Sources/FujiPTP/` | value labels, DHCP, saved shot names, small helpers |
+| `Sources/FujiPTP/` | value labels, DHCP lease reading, saved shot names, small helpers |
 | `Sources/fuji-cli/` | `xsdk-probe`, the SDK from a terminal |
 | `Sources/fuji-unit-test/` | offline unit tests |
 | `App/`, `build-app.sh` | bundle definition, icon and build |

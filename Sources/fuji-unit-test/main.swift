@@ -56,26 +56,29 @@ check("shots newest first, one group per release", shotGroups.map { $0.first ?? 
 check("JPEG is first in a RAW + JPEG pair", shotGroups[1], ["GFX_20261105_120000.JPG", "GFX_20261105_120000.RAF"])
 
 
-// ====== DHCP for the Mac's own access point ======
-func dhcpRequest(kind: UInt8, mac: [UInt8]) -> Data {
-    var p = [UInt8](repeating: 0, count: 236)
-    p[0] = 1; p[1] = 1; p[2] = 6
-    p.replaceSubrange(4..<8, with: [0xDE, 0xAD, 0xBE, 0xEF])
-    p.replaceSubrange(28..<34, with: mac)
-    return Data(p + [0x63, 0x82, 0x53, 0x63, 12, 3, 71, 70, 88, 53, 1, kind, 255])
+// ====== System DHCP lease file ======
+let leases = """
+{
+	name=old
+	ip_address=192.168.64.2
+	hw_address=1,ee:fa:30:c3:0:d1
+	lease=0x7fffffff
 }
-let dhcpServer: [UInt8] = [192, 168, 77, 1]
-let dhcpMAC: [UInt8] = [0x00, 0x26, 0x73, 0x41, 0xE2, 0x01]
-let offer = FujiDHCP.reply(to: dhcpRequest(kind: 1, mac: dhcpMAC), server: dhcpServer)
-let ack = FujiDHCP.reply(to: dhcpRequest(kind: 3, mac: dhcpMAC), server: dhcpServer)
-check("DHCP DISCOVER is offered", offer.map { [UInt8]($0.data)[242] }, 2)
-check("DHCP REQUEST is acknowledged", ack.map { [UInt8]($0.data)[242] }, 5)
-check("DHCP offer and ack give one address", offer?.client == ack?.client, true)
-check("DHCP keeps the transaction id", offer.map { Array([UInt8]($0.data)[4..<8]) }, [0xDE, 0xAD, 0xBE, 0xEF])
-check("DHCP address is yiaddr and on the subnet", offer.map { Array([UInt8]($0.data)[16..<19]) }, [192, 168, 77])
-check("DHCP address is never the gateway", (offer?.client[3] ?? 0) >= 10, true)
-check("DHCP ignores RELEASE", FujiDHCP.reply(to: dhcpRequest(kind: 7, mac: dhcpMAC), server: dhcpServer) == nil, true)
-check("DHCP ignores a short packet", FujiDHCP.reply(to: Data([1, 1, 6]), server: dhcpServer) == nil, true)
+{
+	name=GFX100RF
+	ip_address=192.168.77.11
+	hw_address=1,10:e1:8e:a0:81:a
+	lease=0x6abd7be7
+}
+{
+	name=GFX100RF
+	ip_address=192.168.77.12
+	hw_address=1,10:e1:8e:a0:81:b
+	lease=0x6abd7be8
+}
+"""
+check("newest lease in our subnet", FujiLeases.newest(in: leases, prefix: "192.168.77."), "192.168.77.12")
+check("no lease in another subnet", FujiLeases.newest(in: leases, prefix: "10.0.0.") == nil, true)
 
 
 // ====== FUJIFILM SDK bridge: value labels and struct layout (WT-01) ======

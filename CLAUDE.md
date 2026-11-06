@@ -9,9 +9,9 @@ ImageCaptureCore, and Fuji's own protocol over Wi-Fi.
 |---|---|
 | `FujiWirelessMac/TetherView` | The tether session: connecting, the pump thread, settings, shooting |
 | `FujiWirelessMac/TetherScreens`, `TetherSetupCard`, `TetherCommands` | The window and menus |
-| `FujiWirelessMac/TetherHotspot` | The Mac's own access point: CoreWLAN host AP mode, a root helper for the gateway address, DHCP from `FujiDHCP` |
+| `FujiWirelessMac/TetherHotspot` | The Mac's own access point: CoreWLAN host AP mode, a root helper for the gateway address and the system `bootpd` |
 | `FujiXSDK`, `CFujiXSDK` | The FUJIFILM SDK bridge. Its variadic calls must go through C on Apple arm64 |
-| `FujiPTP` | Value labels, DHCP, saved shot names, small helpers |
+| `FujiPTP` | Value labels, DHCP lease reading, saved shot names, small helpers |
 | `fuji-cli` | `xsdk-probe`, the SDK from a terminal |
 
 ## Things that cost time to find
@@ -23,7 +23,7 @@ ImageCaptureCore, and Fuji's own protocol over Wi-Fi.
 | libfuji's broadcast address | Hardcoded to `192.168.1.255`, which reaches nothing on another subnet. Derived from the interface here |
 | Subnet collision | The camera's network is `192.168.0.x`, and so is a typical house LAN. With both up the routing table sends the camera's address to the router. `IP_BOUND_IF` pins the socket instead — pulling the ethernet cable also works |
 | Transaction id | Fuji wants the first one (OpenSession) numbered 1, not 0 |
-| Mac access point | Internet Sharing is no route here: `com.apple.InternetSharing` is gone and its daemon no longer reads `com.apple.nat.plist`. `CWInterface startHostAPModeWithSSID:...` starts one on `en0`. Its security argument is undocumented: 3 and 4 are refused, 2 is open |
+| Mac access point | Internet Sharing is no route here: `com.apple.InternetSharing` is gone and its daemon no longer reads `com.apple.nat.plist`. `CWInterface startHostAPModeWithSSID:...` starts one on `en0`. Its security argument is undocumented: 3 and 4 are refused, 2 is open. A camera does associate with it |
 | `0xD043` | INT16 while every other property in the flash block is UINT16. This is why sign has to be a table and cannot be a rule |
 
 ## What libgphoto2 confirms (2.5.34, `camlibs/ptp2`)

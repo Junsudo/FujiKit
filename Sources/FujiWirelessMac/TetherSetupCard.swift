@@ -46,11 +46,7 @@ struct TetherSetupCard: View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(alignment: .top, spacing: 0) {
                 credential("Network", network)
-                if hotspot.isOwn {
-                    credential("Password", hotspot.isOpen ? "None" : hotspot.password)
-                } else {
-                    credential("Password", "Your hotspot's")
-                }
+                if !hotspot.isOwn { credential("Password", "Your hotspot's") }
             }
             .padding(16)
             .background(RoundedRectangle(cornerRadius: 12).fill(TetherTheme.raised.opacity(0.7)))
@@ -78,7 +74,7 @@ struct TetherSetupCard: View {
                         .font(.system(size: 13, weight: .medium)).foregroundStyle(TetherTheme.text)
                 }
                 if waitedLong, hotspot.cameraIP == nil {
-                    Text("Camera lamp blinking red? Check the password, and that IP ADDRESS SETTING is AUTO.")
+                    Text("Camera lamp blinking red? Check that NETWORK SETTING ▸ IP ADDRESS SETTING is AUTO.")
                         .font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 }

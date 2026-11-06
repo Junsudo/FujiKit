@@ -1,18 +1,17 @@
 import AppKit
 import CoreWLAN
-import Darwin
 import FujiPTP
 import ObjectiveC
 
 /// The network the camera joins, raised by this Mac's own Wi-Fi radio.
 ///
 /// CoreWLAN has a host AP mode, behind methods it does not publish. It needs
-/// no internet source, unlike Internet Sharing, and the app picks the name and
-/// the password, so both can be shown. The radio gives up its current network
+/// no internet source, unlike Internet Sharing, and the app picks the name. The
+/// network is open, so nothing has to be typed on the camera. The radio gives up its current network
 /// while it runs and goes back when the app quits. An access point has no
-/// router behind it: the gateway address comes from a root helper, installed
-/// once, and addresses come from the DHCP server here, which is also how the
-/// camera's address is known the moment it joins.
+/// router behind it, so a root helper, installed once, gives en0 the gateway
+/// address and runs the system's own DHCP server on it. Its lease file is how
+/// the app learns that the camera has joined.
 @MainActor
 final class TetherHotspot: ObservableObject {
     enum Status: Equatable {
@@ -31,16 +30,12 @@ final class TetherHotspot: ObservableObject {
     @Published private(set) var joinEvents = 0
     /// True for this Mac's own network, false when it is on an iPhone's.
     @Published private(set) var isOwn = false
-    @Published private(set) var isOpen = false
-    /// Typed on the camera's dial keypad, so short and plain beats random.
-    let password = "gfx100rf"
-
     private var triedAutomatically = false
     private var retried = false
     private var prefers5GHz = true
     private var on5GHz = false
     private var readySince: Date?
-    private var dhcp: DHCPServer?
+    private var leasesSeen: Date?
     let isDemo: Bool
 
     private static let networkName = "GFX Tether"
@@ -67,6 +62,7 @@ final class TetherHotspot: ObservableObject {
         guard !isDemo else { return }
         while !Task.isCancelled {
             refresh()
+            readLeases()
             if status == .off, !triedAutomatically {
                 triedAutomatically = true
                 start()
@@ -75,9 +71,10 @@ final class TetherHotspot: ObservableObject {
                 retried = true
                 start()
             }
-            // A camera that never turned up may simply not reach 5 GHz.
+            // A camera that never turned up may simply not reach 5 GHz. Long
+            // enough that someone typing on the camera is not thrown off.
             if status == .ready, isOwn, on5GHz, cameraIP == nil, let since = readySince,
-               Date().timeIntervalSince(since) > 90 {
+               Date().timeIntervalSince(since) > 180 {
                 prefers5GHz = false
                 shutDown()
                 isOwn = false
@@ -85,6 +82,19 @@ final class TetherHotspot: ObservableObject {
                 start()
             }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+    }
+
+    private func readLeases() {
+        guard isOwn, status == .ready, let since = readySince else { return }
+        let path = "/var/db/dhcpd_leases"
+        guard let changed = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date,
+              changed >= since, changed != leasesSeen,
+              let text = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+        leasesSeen = changed
+        if let address = FujiLeases.newest(in: text, prefix: "192.168.77.") {
+            cameraIP = address
+            joinEvents += 1
         }
     }
 
@@ -118,13 +128,12 @@ final class TetherHotspot: ObservableObject {
                     return
                 }
             }
-            switch await Self.startAccessPoint(named: Self.networkName, password: password, prefer5GHz: prefers5GHz) {
+            switch await Self.startAccessPoint(named: Self.networkName, prefer5GHz: prefers5GHz) {
             case .failure(let failure):
                 status = .failed(failure.message)
                 return
             case .success(let started):
-                isOpen = started.open
-                on5GHz = started.on5GHz
+                on5GHz = started
             }
             Self.request("on")
             for _ in 0..<20 where !Self.hasGateway {
@@ -133,18 +142,6 @@ final class TetherHotspot: ObservableObject {
             guard Self.hasGateway else {
                 Self.stopAccessPoint()
                 status = .failed("The access point started but did not get its address.")
-                return
-            }
-            do {
-                dhcp = try DHCPServer(gateway: Self.gateway) { [weak self] client in
-                    Task { @MainActor in
-                        self?.cameraIP = client
-                        self?.joinEvents += 1
-                    }
-                }
-            } catch {
-                Self.stopAccessPoint()
-                status = .failed(error.localizedDescription)
                 return
             }
             name = Self.networkName
@@ -168,8 +165,6 @@ final class TetherHotspot: ObservableObject {
     /// Gives the radio back. Without this the Mac stays off its Wi-Fi network.
     private func shutDown() {
         guard isOwn else { return }
-        dhcp?.stop()
-        dhcp = nil
         Self.request("off")
         Self.stopAccessPoint()
     }
@@ -184,8 +179,8 @@ final class TetherHotspot: ObservableObject {
     }
 
     /// 5 GHz first, for transfer speed, then 2.4 GHz, which every camera sees.
-    private nonisolated static func startAccessPoint(named name: String, password: String, prefer5GHz: Bool) async -> Result<(open: Bool, on5GHz: Bool), HostAPFailure> {
-        await Task.detached { () -> Result<(open: Bool, on5GHz: Bool), HostAPFailure> in
+    private nonisolated static func startAccessPoint(named name: String, prefer5GHz: Bool) async -> Result<Bool, HostAPFailure> {
+        await Task.detached { () -> Result<Bool, HostAPFailure> in
             guard let wifi = CWWiFiClient.shared().interface() else { return .failure(HostAPFailure(message: "This Mac has no Wi-Fi interface.")) }
             let selector = NSSelectorFromString("startHostAPModeWithSSID:securityType:channel:password:error:")
             guard wifi.responds(to: selector) else { return .failure(HostAPFailure(message: "This version of macOS has no host AP mode.")) }
@@ -198,24 +193,17 @@ final class TetherHotspot: ObservableObject {
                     .max { $0.channelWidth.rawValue < $1.channelWidth.rawValue }
             }
             let order = (prefer5GHz ? [channel(36, .band5GHz)] : []) + [channel(6, .band2GHz)]
-            // The security argument is an undocumented enum. Measured against
-            // airportd: 3 and 4 are refused as an invalid type, 2 is an open
-            // network. Higher values are tried first for one with a password,
-            // and what actually came up is read back rather than assumed.
-            let defaults = UserDefaults.standard
+            // The security argument is an undocumented enum; 2 is an open
+            // network, measured against airportd. Nothing is typed on the camera.
             var last = "macOS refused host AP mode."
             for candidate in order.compactMap({ $0 }) {
-                let known = defaults.object(forKey: "tether.apSecurityMode") as? Int
-                for security in (known.map { [$0] } ?? []) + Array(5...13) + [2] {
-                    var error: NSError?
-                    if start(wifi, selector, Data(name.utf8) as NSData, UInt(security), candidate, password as NSString, &error) {
-                        defaults.set(security, forKey: "tether.apSecurityMode")
-                        return .success((wifi.security() == .none, candidate.channelBand == .band5GHz))
-                    }
-                    NSLog("host AP ch%d security %d refused: %@", candidate.channelNumber, security, error?.localizedDescription ?? "no error")
-                    last = error?.localizedDescription ?? last
-                    guard error?.domain == NSPOSIXErrorDomain, error?.code == Int(EINVAL) else { break }
+                var error: NSError?
+                if start(wifi, selector, Data(name.utf8) as NSData, 2, candidate, "" as NSString, &error) {
+                    NSLog("host AP up: ch%d", candidate.channelNumber)
+                    return .success(candidate.channelBand == .band5GHz)
                 }
+                NSLog("host AP ch%d refused: %@", candidate.channelNumber, error?.localizedDescription ?? "no error")
+                last = error?.localizedDescription ?? last
             }
             return .failure(HostAPFailure(message: last))
         }.value
@@ -230,7 +218,7 @@ final class TetherHotspot: ObservableObject {
     private static let label = "com.fujikit.hotspot"
     private static let daemon = "/Library/LaunchDaemons/\(label).plist"
     private static let tool = "/Library/PrivilegedHelperTools/\(label).sh"
-    private static let version = "# fujikit hotspot helper 2"
+    private static let version = "# fujikit hotspot helper 3"
 
     private static var helperIsCurrent: Bool {
         FileManager.default.fileExists(atPath: daemon)
@@ -256,12 +244,47 @@ final class TetherHotspot: ObservableObject {
         """
         #!/bin/sh
         \(version)
+        C=/etc/bootpd.plist
+        J=/System/Library/LaunchDaemons/bootps.plist
         case "$(cat "$1" 2>/dev/null)" in
-        on)  /sbin/ifconfig en0 inet \(gateway) netmask 255.255.255.0 alias ;;
-        off) /sbin/ifconfig en0 inet \(gateway) -alias ;;
+        on)
+          /sbin/ifconfig en0 inet \(gateway) netmask 255.255.255.0 alias
+          [ -f "$C.fujikit" ] || cp "$C" "$C.fujikit"
+          cat > "$C" <<'PLIST'
+        \(dhcpConfig)
+        PLIST
+          launchctl enable system/com.apple.bootpd
+          launchctl load -w "$J"
+          launchctl kickstart -k system/com.apple.bootpd
+          ;;
+        off)
+          launchctl unload -w "$J"
+          [ -f "$C.fujikit" ] && mv "$C.fujikit" "$C"
+          /sbin/ifconfig en0 inet \(gateway) -alias
+          ;;
         esac
         """
     }
+
+    private static let dhcpConfig = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><dict>
+        <key>bootp_enabled</key><false/>
+        <key>detect_other_dhcp_server</key><false/>
+        <key>dhcp_enabled</key><array><string>en0</string></array>
+        <key>ignore_allow_deny</key><array><string>en0</string></array>
+        <key>reply_threshold_seconds</key><integer>0</integer>
+        <key>Subnets</key><array><dict>
+        <key>name</key><string>GFX Tether</string>
+        <key>net_address</key><string>192.168.77.0</string>
+        <key>net_mask</key><string>255.255.255.0</string>
+        <key>net_range</key><array><string>192.168.77.10</string><string>192.168.77.49</string></array>
+        <key>allocate</key><true/>
+        <key>lease_max</key><integer>86400</integer>
+        <key>dhcp_router</key><string>\(gateway)</string>
+        </dict></array>
+        </dict></plist>
+        """
 
     private static var helperJob: Data? {
         try? PropertyListSerialization.data(fromPropertyList: [
@@ -307,71 +330,5 @@ final class TetherHotspot: ObservableObject {
             if text.contains("-128") { return (true, nil) }
             return (false, task.terminationStatus == 0 ? nil : text.trimmingCharacters(in: .whitespacesAndNewlines))
         }.value
-    }
-}
-
-/// Answers DHCP on en0 for as long as it exists.
-private final class DHCPServer: @unchecked Sendable {
-    private let socketFD: Int32
-    private let lock = NSLock()
-    private var running = true
-
-    init(gateway: String, joined: @escaping @Sendable (String) -> Void) throws {
-        let fd = socket(AF_INET, SOCK_DGRAM, 0)
-        guard fd >= 0 else { throw POSIXError(.EIO) }
-        var on: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, 4)
-        setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, 4)
-        var index = Int32(if_nametoindex("en0"))
-        setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, 4)
-        var timeout = timeval(tv_sec: 1, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = in_port_t(67).bigEndian
-        address.sin_addr.s_addr = INADDR_ANY
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        guard bound == 0 else {
-            let code = errno
-            close(fd)
-            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-        }
-        socketFD = fd
-        let server = gateway.split(separator: ".").compactMap { UInt8($0) }
-        let thread = Thread { [self] in serve(server: server, joined: joined) }
-        thread.name = "fuji.tether.dhcp"
-        thread.start()
-    }
-
-    private var isRunning: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return running
-    }
-
-    func stop() {
-        lock.lock(); running = false; lock.unlock()
-    }
-
-    private func serve(server: [UInt8], joined: @escaping @Sendable (String) -> Void) {
-        var buffer = [UInt8](repeating: 0, count: 1500)
-        while isRunning {
-            let count = recv(socketFD, &buffer, buffer.count, 0)
-            guard count > 0, let reply = FujiDHCP.reply(to: Data(buffer[0..<count]), server: server) else { continue }
-            var to = sockaddr_in()
-            to.sin_family = sa_family_t(AF_INET)
-            to.sin_port = in_port_t(68).bigEndian
-            to.sin_addr.s_addr = INADDR_BROADCAST
-            _ = reply.data.withUnsafeBytes { bytes in
-                withUnsafePointer(to: &to) {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        sendto(socketFD, bytes.baseAddress, reply.data.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    }
-                }
-            }
-            joined(reply.client.map(String.init).joined(separator: "."))
-        }
-        close(socketFD)
     }
 }
