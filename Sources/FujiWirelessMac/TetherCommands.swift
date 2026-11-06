@@ -20,10 +20,10 @@ struct TetherCommands: Commands {
                 .disabled(!isConnected || tether.isFocusing || tether.isBlocked)
             Button("Focus Nearer") { tether.nudgeFocus(steps: 2) }
                 .keyboardShortcut("[", modifiers: [.command])
-                .disabled(!isConnected || !tether.isManualFocus)
+                .disabled(!isConnected)
             Button("Focus Farther") { tether.nudgeFocus(steps: -2) }
                 .keyboardShortcut("]", modifiers: [.command])
-                .disabled(!isConnected || !tether.isManualFocus)
+                .disabled(!isConnected)
             Divider()
             Button("Disconnect") { tether.disconnect() }
                 .keyboardShortcut("d", modifiers: [.command, .shift])

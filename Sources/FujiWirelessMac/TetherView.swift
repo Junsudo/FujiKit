@@ -766,7 +766,11 @@ final class TetherSession: ObservableObject {
         let direction = range.near > range.infinity ? 1 : -1
         let target = min(high, max(low, at + steps * range.step * direction))
         focusPosition = target
+        // Turning the focus by hand means manual focus, whatever was set.
+        let manual = isManualFocus
+        if !manual { controls["focus"]?.value = 1 }
         Task.detached { [weak self] in
+            if !manual { try? cam.setProp(0x2201, 1) }
             let failure = Self.attempt { try cam.setFocusPosition(target) }
             if let failure { await self?.show("Focus: \(failure)", .warn) }
         }

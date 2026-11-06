@@ -30,6 +30,9 @@ chmod +x "${BUNDLE}/Contents/MacOS/${APP_NAME}"
 # redistributable set, loaded at run time from Contents/Frameworks/XSDK.
 mkdir -p "${BUNDLE}/Contents/Frameworks"
 cp -R Vendor/FujiXSDK/macOS "${BUNDLE}/Contents/Frameworks/XSDK"
+# The SDK reads its model table from the main bundle's Resources. Without it
+# every camera falls back to FF0000, which knows only 51 of the 700-odd APIs.
+cp Vendor/FujiXSDK/macOS/XSDK.DAT "${BUNDLE}/Contents/Resources/XSDK.DAT"
 # The SDK ships its files read-only; make the copy writable so the next
 # build's rm -rf and the re-sign below can replace it.
 chmod -R u+w "${BUNDLE}/Contents/Frameworks/XSDK"

@@ -216,7 +216,17 @@ public final class XSDKCamera: @unchecked Sendable {
     public func iso() throws -> Int { try get("GetSensitivity") { fx_get_sensitivity($0, $1) } }
     public func setISO(_ v: Int) throws { try call("SetSensitivity") { fx_set_sensitivity($0, v) } }
 
-    public func capAperture() throws -> [Int] { try list("CapAperture") { fx_cap_aperture($0, 0, $1, $2) } }
+    /// The SDK wants a zoom position even for a fixed lens. When it will not
+    /// give a list, the lens's own third stops from f/4 stand in for it.
+    public func capAperture() throws -> [Int] {
+        var count = 0, position = 0
+        var positions = [Int](repeating: 0, count: 64)
+        let zoom = fx_cap_zoom_pos(handle, &count, nil) == 0 && (1...64).contains(count)
+            && positions.withUnsafeMutableBufferPointer { fx_cap_zoom_pos(handle, &count, $0.baseAddress) } == 0
+        if zoom { position = positions[0] }
+        if let list = try? list("CapAperture", { fx_cap_aperture($0, position, $1, $2) }), list.count > 1 { return list }
+        return [400, 450, 500, 560, 630, 710, 800, 900, 1000, 1100, 1300, 1400, 1600, 1800, 2000, 2200]
+    }
     public func aperture() throws -> Int { try get("GetAperture") { fx_get_aperture($0, $1) } }
     public func setAperture(_ v: Int) throws { try call("SetAperture") { fx_set_aperture($0, v) } }
 

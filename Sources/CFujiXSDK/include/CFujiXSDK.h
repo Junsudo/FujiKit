@@ -70,6 +70,7 @@ long fx_get_sensitivity(void *handle, long *value);
 long fx_set_sensitivity(void *handle, long value);
 
 long fx_cap_aperture(void *handle, long zoomPos, long *num, long *list);
+long fx_cap_zoom_pos(void *handle, long *num, long *positions);
 long fx_get_aperture(void *handle, long *value);
 long fx_set_aperture(void *handle, long value);
 

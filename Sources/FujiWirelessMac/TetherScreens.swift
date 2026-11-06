@@ -615,7 +615,7 @@ struct TetherPreview: View {
             }
             .overlay(alignment: .bottom) { transferPill }
             .overlay(alignment: .bottom) {
-                if tether.isManualFocus, tether.focusRange != nil, tether.transfer == nil {
+                if tether.focusRange != nil, tether.transfer == nil {
                     TetherFocusPill(tether: tether).padding(.bottom, 26)
                 }
             }

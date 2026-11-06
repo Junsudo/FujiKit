@@ -31,6 +31,8 @@ static f_hppp p_capshut; static f_hll p_setshut; static f_hlpp p_capf, p_release
 static f_hpp p_capwb, p_capdr; static f_hp p_getwb, p_getdr; static f_hl p_setwb, p_setdr;
 static f_readimg p_readprev; static f_hpp p_buffer; static f_hp p_getmedia;
 static f_hp p_getprio;
+typedef long (*f_capzoom)(void *, long *, long *, long *, long *);
+static f_capzoom p_capzoom;
 static f_imginfo p_imginfo; static f_readimg p_readimg; static f_prop p_set, p_get, p_cap;
 
 #define NEED(var, type, name) do { var = (type)dlsym(lib, name); \
@@ -46,6 +48,7 @@ int fx_load(const char *dir, char *err, int errlen) {
     NEED(p_detect, f_detect, "XSDK_Detect");     NEED(p_open, f_open, "XSDK_OpenEx");
     NEED(p_close, f_h, "XSDK_Close");            NEED(p_err, f_err, "XSDK_GetErrorNumber");
     NEED(p_devinfo, f_devinfo, "XSDK_GetDeviceInfo");
+    p_capzoom = (f_capzoom)dlsym(lib, "XSDK_CapLensZoomPos");
     NEED(p_prio, f_hl, "XSDK_SetPriorityMode"); NEED(p_getprio, f_hp, "XSDK_GetPriorityMode");  NEED(p_media, f_hl, "XSDK_SetMediaRecord");
     NEED(p_capae, f_hpp, "XSDK_CapAEMode");      NEED(p_getae, f_hp, "XSDK_GetAEMode");      NEED(p_setae, f_hl, "XSDK_SetAEMode");
     NEED(p_capshut, f_hppp, "XSDK_CapShutterSpeed"); NEED(p_getshut, f_hpp, "XSDK_GetShutterSpeed"); NEED(p_setshut, f_hll, "XSDK_SetShutterSpeed");
@@ -93,6 +96,10 @@ long fx_set_shutter(void *h, long v, long b) { return p_setshut(h, v, b); }
 long fx_cap_sensitivity(void *h, long *n, long *l) { return p_capiso(h, n, l); }
 long fx_get_sensitivity(void *h, long *v) { return p_getiso(h, v); }
 long fx_set_sensitivity(void *h, long v) { return p_setiso(h, v); }
+long fx_cap_zoom_pos(void *h, long *n, long *p) {
+    if (!p_capzoom) return -1;
+    return p_capzoom(h, n, p, NULL, NULL);
+}
 long fx_cap_aperture(void *h, long z, long *n, long *l) { return p_capf(h, z, n, l); }
 long fx_get_aperture(void *h, long *v) { return p_getf(h, v); }
 long fx_set_aperture(void *h, long v) { return p_setf(h, v); }
