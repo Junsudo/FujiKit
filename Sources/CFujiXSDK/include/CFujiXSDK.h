@@ -54,6 +54,7 @@ long fx_get_error(void *handle, long *apiCode, long *errCode);
 long fx_get_device_info(void *handle, FXDeviceInformation *info);
 
 long fx_set_priority_mode(void *handle, long mode);
+long fx_get_priority_mode(void *handle, long *mode);
 long fx_set_media_record(void *handle, long mode);
 
 long fx_cap_ae_mode(void *handle, long *num, long *list);

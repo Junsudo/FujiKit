@@ -125,7 +125,6 @@ final class TetherSession: ObservableObject {
     /// user turns it off, not on.
     @Published var lockCamera: Bool {
         didSet {
-            UserDefaults.standard.set(lockCamera, forKey: "tether.lockCamera")
             if lockCamera != oldValue { applyPriority() }
         }
     }
@@ -181,7 +180,8 @@ final class TetherSession: ObservableObject {
     init(hotspot: TetherHotspot? = nil) {
         self.hotspot = hotspot ?? TetherHotspot()
         let d = UserDefaults.standard
-        lockCamera = d.object(forKey: "tether.lockCamera") as? Bool ?? true
+        // Every session starts with PC priority; a toggle lasts that session.
+        lockCamera = true
         artist = d.string(forKey: "tether.artist") ?? ""
         copyright = d.string(forKey: "tether.copyright") ?? ""
         filenamePrefix = d.string(forKey: "tether.prefix") ?? ""
@@ -277,11 +277,26 @@ final class TetherSession: ObservableObject {
         if reconnectAttempt != nil { disconnect() }
     }
 
+    /// One line per setting: what the SDK answers for it on this camera.
+    private nonisolated static func reportControls(_ cam: XSDKCamera) {
+        var lines = ["priority \((try? cam.priority()).map(String.init) ?? "?")"]
+        for control in XSDKControl.all {
+            var value = "-", options = "-"
+            do { value = "\(try control.read(cam))" } catch { value = "ERR \(error.localizedDescription)" }
+            do { options = "\(try control.cap(cam).count)" } catch { options = "ERR \(error.localizedDescription)" }
+            lines.append("\(control.id): value \(value), options \(options)")
+        }
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/FujiWireless/controls.log")
+        try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+
     /// Everything the camera should already be set to when shooting starts.
     private func sendCameraSetup(_ cam: XSDKCamera, media: Int?) {
         let record = saveTarget == .mac ? 4 : 1
         let artist = artist, copyright = copyright, prefix = filenamePrefix
         Task.detached {
+            Self.reportControls(cam)
             if media != record { try? cam.setMediaRecord(record) }
             try? cam.setClock(to: Date())
             if !artist.isEmpty { try? cam.setArtist(artist) }

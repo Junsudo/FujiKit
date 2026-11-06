@@ -176,6 +176,8 @@ public final class XSDKCamera: @unchecked Sendable {
     // MARK: Modes
 
     /// 1 = camera priority (default; recent bodies need nothing else), 2 = PC priority.
+    /// 1 camera, 2 PC.
+    public func priority() throws -> Int { try get("GetPriorityMode") { fx_get_priority_mode($0, $1) } }
     public func setPriority(_ mode: Int) throws { try call("SetPriorityMode") { fx_set_priority_mode($0, mode) } }
     /// 1 RAW+JPEG, 2 RAW, 3 JPEG, 4 off (card only).
     public func setMediaRecord(_ mode: Int) throws { try call("SetMediaRecord") { fx_set_media_record($0, mode) } }
