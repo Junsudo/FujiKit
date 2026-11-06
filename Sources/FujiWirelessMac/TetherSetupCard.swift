@@ -74,7 +74,7 @@ struct TetherSetupCard: View {
                         .font(.system(size: 13, weight: .medium)).foregroundStyle(TetherTheme.text)
                 }
                 if waitedLong, hotspot.cameraIP == nil {
-                    Text("Camera lamp blinking red? Check that NETWORK SETTING ▸ IP ADDRESS SETTING is AUTO.")
+                    Text("Not connecting? Check that NETWORK SETTING ▸ IP ADDRESS SETTING is AUTO.")
                         .font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 }

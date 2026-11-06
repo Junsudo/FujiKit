@@ -9,8 +9,8 @@ import ObjectiveC
 /// no internet source, unlike Internet Sharing, and the app picks the name. The
 /// network is open, so nothing has to be typed on the camera. The radio gives up its current network
 /// while it runs and goes back when the app quits. An access point has no
-/// router behind it, so a root helper, installed once, gives en0 the gateway
-/// address and runs the system's own DHCP server on it. Its lease file is how
+/// router behind it, so a root helper, installed once, gives the gateway address
+/// to ap1, the interface macOS raises for host AP mode (en0 goes inactive), and runs the system's own DHCP server on it. Its lease file is how
 /// the app learns that the camera has joined.
 @MainActor
 final class TetherHotspot: ObservableObject {
@@ -169,7 +169,7 @@ final class TetherHotspot: ObservableObject {
         Self.stopAccessPoint()
     }
 
-    private static var hasGateway: Bool { FujiNetwork.addresses(of: "en0").contains(gateway) }
+    private static var hasGateway: Bool { FujiNetwork.addresses(of: "ap1").contains(gateway) }
 
     // MARK: Host AP
 
@@ -218,7 +218,7 @@ final class TetherHotspot: ObservableObject {
     private static let label = "com.fujikit.hotspot"
     private static let daemon = "/Library/LaunchDaemons/\(label).plist"
     private static let tool = "/Library/PrivilegedHelperTools/\(label).sh"
-    private static let version = "# fujikit hotspot helper 4"
+    private static let version = "# fujikit hotspot helper 5"
 
     private static var helperIsCurrent: Bool {
         FileManager.default.fileExists(atPath: daemon)
@@ -248,22 +248,22 @@ final class TetherHotspot: ObservableObject {
         D=/var/tmp/fujikit
         case "$(cat "$1" 2>/dev/null)" in
         on)
-          /sbin/ifconfig en0 inet \(gateway) netmask 255.255.255.0 alias
+          /sbin/ifconfig ap1 inet \(gateway) netmask 255.255.255.0 up
           [ -f "$C.fujikit" ] || cp "$C" "$C.fujikit"
           cat > "$C" <<'PLIST'
         \(dhcpConfig)
         PLIST
           /bin/mkdir -p "$D"
-          { /bin/date; /sbin/ifconfig en0; /usr/sbin/netstat -rn -f inet; } > "$D/net.txt" 2>&1
+          { /bin/date; /sbin/ifconfig ap1; /sbin/ifconfig en0; /usr/sbin/netstat -rn -f inet; } > "$D/net.txt" 2>&1
           /usr/bin/pkill -f "tcpdump.*fujikit" ; /usr/bin/pkill -x bootpd
-          /usr/sbin/tcpdump -i en0 -n -U -Z root -w "$D/en0.pcap" 'arp or icmp or port 67 or port 68 or port 51560 or port 51562' > "$D/tcpdump.log" 2>&1 &
+          /usr/sbin/tcpdump -i ap1 -n -U -Z root -w "$D/ap1.pcap" 'arp or icmp or port 67 or port 68 or port 51560 or port 51562' > "$D/tcpdump.log" 2>&1 &
           /usr/libexec/bootpd -d -v > "$D/bootpd.log" 2>&1 &
           ;;
         off)
           /usr/bin/pkill -x bootpd
           /usr/bin/pkill -f "tcpdump.*fujikit"
           [ -f "$C.fujikit" ] && mv "$C.fujikit" "$C"
-          /sbin/ifconfig en0 inet \(gateway) -alias
+          /sbin/ifconfig ap1 inet \(gateway) -alias
           /bin/chmod -R a+rX "$D"
           ;;
         esac
@@ -275,8 +275,8 @@ final class TetherHotspot: ObservableObject {
         <plist version="1.0"><dict>
         <key>bootp_enabled</key><false/>
         <key>detect_other_dhcp_server</key><false/>
-        <key>dhcp_enabled</key><array><string>en0</string></array>
-        <key>ignore_allow_deny</key><array><string>en0</string></array>
+        <key>dhcp_enabled</key><array><string>ap1</string></array>
+        <key>ignore_allow_deny</key><array><string>ap1</string></array>
         <key>reply_threshold_seconds</key><integer>0</integer>
         <key>Subnets</key><array><dict>
         <key>name</key><string>GFX Tether</string>
