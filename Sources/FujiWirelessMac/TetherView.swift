@@ -112,6 +112,7 @@ final class TetherSession: ObservableObject {
     @Published private(set) var focusPosition: Int?
     @Published private(set) var focusScale: XSDKCamera.FocusScale?
     @Published private(set) var focusRange: (infinity: Int, near: Int, step: Int)?
+    @Published var comment: String { didSet { UserDefaults.standard.set(comment, forKey: "tether.comment") } }
     @Published var artist: String { didSet { UserDefaults.standard.set(artist, forKey: "tether.artist") } }
     @Published var copyright: String { didSet { UserDefaults.standard.set(copyright, forKey: "tether.copyright") } }
     @Published var filenamePrefix: String { didSet { UserDefaults.standard.set(filenamePrefix, forKey: "tether.prefix") } }
@@ -185,6 +186,7 @@ final class TetherSession: ObservableObject {
         // Every session starts with PC priority; a toggle lasts that session.
         lockCamera = true
         artist = d.string(forKey: "tether.artist") ?? ""
+        comment = d.string(forKey: "tether.comment") ?? ""
         copyright = d.string(forKey: "tether.copyright") ?? ""
         filenamePrefix = d.string(forKey: "tether.prefix") ?? ""
         autoReview = d.object(forKey: "tether.autoReview") as? Bool ?? true
@@ -802,6 +804,7 @@ final class TetherSession: ObservableObject {
 
     func setClock() { apply("Camera clock set") { try $0.setClock(to: Date()) } }
     func applyArtist() { let text = artist; apply("Artist saved") { try $0.setArtist(text) } }
+    func applyComment() { let text = comment; apply("Comment saved") { try $0.setComment(text) } }
     func applyCopyright() { let text = copyright; apply("Copyright saved") { try $0.setCopyright(text) } }
 
     /// Four capitals or digits, as the camera's own EDIT FILE NAME screen allows.
@@ -821,6 +824,32 @@ final class TetherSession: ObservableObject {
             let failure = Self.attempt { try body(cam) }
             await self?.show(failure ?? done, failure == nil ? .ok : .warn)
         }
+    }
+
+    /// Erasing and resetting cannot be undone, so these ask first.
+    private func confirmed(_ title: String, _ detail: String, _ action: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.alertStyle = .critical
+        alert.addButton(withTitle: action)
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    func formatCard() {
+        guard confirmed("Format the card?", "Every picture on the card in the camera will be erased.", "Format") else { return }
+        apply("Card formatted") { try $0.formatCard() }
+    }
+
+    func resetShootingSettings() {
+        guard confirmed("Reset the shooting menu?", "The camera's shooting menu goes back to its defaults.", "Reset") else { return }
+        apply("Shooting menu reset") { try $0.resetSettings(menu: 1) }
+    }
+
+    func turnOffCamera() {
+        guard confirmed("Turn the camera off?", "The session ends here.", "Turn Off") else { return }
+        apply("Camera off") { try $0.powerOff() }
     }
 
     // MARK: Shooting

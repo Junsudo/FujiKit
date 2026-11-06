@@ -33,6 +33,9 @@ static f_readimg p_readprev; static f_hpp p_buffer; static f_hp p_getmedia;
 static f_hp p_getprio;
 typedef long (*f_capzoom)(void *, long *, long *, long *, long *);
 static f_capzoom p_capzoom;
+typedef long (*f_h)(void *);
+static f_hpp p_capmeter, p_capdrive, p_capkelvin; static f_hp p_getmeter, p_getdrive, p_getkelvin;
+static f_hl p_setmeter, p_setdrive, p_setkelvin; static f_h p_poweroff;
 static f_imginfo p_imginfo; static f_readimg p_readimg; static f_prop p_set, p_get, p_cap;
 
 #define NEED(var, type, name) do { var = (type)dlsym(lib, name); \
@@ -49,6 +52,10 @@ int fx_load(const char *dir, char *err, int errlen) {
     NEED(p_close, f_h, "XSDK_Close");            NEED(p_err, f_err, "XSDK_GetErrorNumber");
     NEED(p_devinfo, f_devinfo, "XSDK_GetDeviceInfo");
     p_capzoom = (f_capzoom)dlsym(lib, "XSDK_CapLensZoomPos");
+    p_capmeter = (f_hpp)dlsym(lib, "XSDK_CapMeteringMode"); p_getmeter = (f_hp)dlsym(lib, "XSDK_GetMeteringMode"); p_setmeter = (f_hl)dlsym(lib, "XSDK_SetMeteringMode");
+    p_capdrive = (f_hpp)dlsym(lib, "XSDK_CapDriveMode"); p_getdrive = (f_hp)dlsym(lib, "XSDK_GetDriveMode"); p_setdrive = (f_hl)dlsym(lib, "XSDK_SetDriveMode");
+    p_capkelvin = (f_hpp)dlsym(lib, "XSDK_CapWBColorTemp"); p_getkelvin = (f_hp)dlsym(lib, "XSDK_GetWBColorTemp"); p_setkelvin = (f_hl)dlsym(lib, "XSDK_SetWBColorTemp");
+    p_poweroff = (f_h)dlsym(lib, "XSDK_PowerOFF");
     NEED(p_prio, f_hl, "XSDK_SetPriorityMode"); NEED(p_getprio, f_hp, "XSDK_GetPriorityMode");  NEED(p_media, f_hl, "XSDK_SetMediaRecord");
     NEED(p_capae, f_hpp, "XSDK_CapAEMode");      NEED(p_getae, f_hp, "XSDK_GetAEMode");      NEED(p_setae, f_hl, "XSDK_SetAEMode");
     NEED(p_capshut, f_hppp, "XSDK_CapShutterSpeed"); NEED(p_getshut, f_hpp, "XSDK_GetShutterSpeed"); NEED(p_setshut, f_hll, "XSDK_SetShutterSpeed");
@@ -154,6 +161,17 @@ long fx_set_wb_tune(void *h, long m, long r, long b) { return p_set(h, 0x2304L, 
 long fx_cap_mono(void *h, long *n1, long *l1, long *n2, long *l2) { return p_cap(h, 0x2196L, 4L, n1, n2, l1, l2); }
 long fx_get_mono(void *h, long *w, long *g) { return p_get(h, 0x216BL, 2L, w, g); }
 long fx_set_mono(void *h, long w, long g) { return p_set(h, 0x216AL, 2L, w, g); }
+long fx_cap_metering(void *h, long *n, long *l) { return p_capmeter(h, n, l); }
+long fx_get_metering(void *h, long *v) { return p_getmeter(h, v); }
+long fx_set_metering(void *h, long v) { return p_setmeter(h, v); }
+long fx_cap_drive(void *h, long *n, long *l) { return p_capdrive(h, n, l); }
+long fx_get_drive(void *h, long *v) { return p_getdrive(h, v); }
+long fx_set_drive(void *h, long v) { return p_setdrive(h, v); }
+long fx_cap_kelvin(void *h, long *n, long *l) { return p_capkelvin(h, n, l); }
+long fx_get_kelvin(void *h, long *v) { return p_getkelvin(h, v); }
+long fx_set_kelvin(void *h, long v) { return p_setkelvin(h, v); }
+long fx_set_comment(void *h, const char *t) { return p_set(h, 0x4043L, 1L, t); }
+long fx_power_off(void *h) { return p_poweroff(h); }
 long fx_set_prop0(void *h, long code) { return p_set(h, code, 0L); }
 long fx_set_prop1(void *h, long code, long p1) { return p_set(h, code, 1L, p1); }
 long fx_get_prop1(void *h, long code, long *p1) { return p_get(h, code, 1L, p1); }

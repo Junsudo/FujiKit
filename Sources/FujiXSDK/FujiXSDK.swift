@@ -436,6 +436,24 @@ public final class XSDKCamera: @unchecked Sendable {
     }
     public func restoreAutoPowerOff(_ value: Int) { try? setProp(0x411B, value) }
 
+    public func capMetering() throws -> [Int] { try list("CapMeteringMode") { fx_cap_metering($0, $1, $2) } }
+    public func metering() throws -> Int { try get("GetMeteringMode") { fx_get_metering($0, $1) } }
+    public func setMetering(_ v: Int) throws { try call("SetMeteringMode") { fx_set_metering($0, v) } }
+    public func capDrive() throws -> [Int] { try list("CapDriveMode") { fx_cap_drive($0, $1, $2) } }
+    public func drive() throws -> Int { try get("GetDriveMode") { fx_get_drive($0, $1) } }
+    public func setDrive(_ v: Int) throws { try call("SetDriveMode") { fx_set_drive($0, v) } }
+    public func capKelvin() throws -> [Int] { try list("CapWBColorTemp") { fx_cap_kelvin($0, $1, $2) } }
+    public func kelvin() throws -> Int { try get("GetWBColorTemp") { fx_get_kelvin($0, $1) } }
+    public func setKelvin(_ v: Int) throws { try call("SetWBColorTemp") { fx_set_kelvin($0, v) } }
+
+    public func setComment(_ text: String) throws { try call("SetComment") { fx_set_comment($0, text) } }
+    public func powerOff() throws { try call("PowerOFF") { fx_power_off($0) } }
+    /// Erases the card in slot 1.
+    public func formatCard() throws { try setProp2Public(0x4064, 1) }
+    /// Restores a menu's defaults: 1 shooting, 2 setup.
+    public func resetSettings(menu: Int) throws { try setProp(0x4020, menu) }
+    private func setProp2Public(_ code: Int, _ value: Int) throws { try setProp(code, value) }
+
     public func isLiveViewOn() -> Bool? { (try? getProp(0x332D)).map { $0 == 1 } }
 
     public func setClock(to date: Date) throws {
@@ -542,7 +560,7 @@ public final class XSDKCamera: @unchecked Sendable {
 /// One adjustable camera setting: how to ask what is allowed right now, read
 /// it, write it, and show it. The tether screen is built from this table.
 public struct XSDKControl: Identifiable, @unchecked Sendable {
-    public enum Group { case exposure, look, focus, view, camera }
+    public enum Group { case exposure, shooting, look, focus, view, camera }
     public let id: String
     public let title: String
     public let group: Group
@@ -625,6 +643,27 @@ public struct XSDKControl: Identifiable, @unchecked Sendable {
         XSDKControl(id: "monogreen", title: "MONO GREEN", group: .look, cap: { try $0.monoRange().green }, read: { try $0.mono().green },
                     write: { cam, v in try cam.setMono(warm: try cam.mono().warm, green: v) }, label: { XSDKValues.signedLabel($0 / 10) }),
         prop("colorspace", "COLOR SPACE", cap: 0x2184, set: 0x2127, get: 0x2128, label: XSDKValues.colorSpaceLabel),
+        prop("imageformat", "IMAGE FORMAT", cap: 0x219D, set: 0x219E, get: 0x219F, label: XSDKValues.imageFormatLabel),
+        prop("rawdepth", "RAW DEPTH", cap: 0x2193, set: 0x2160, get: 0x2161, label: XSDKValues.rawDepthLabel),
+        prop("longnr", "LONG EXPOSURE NR", cap: 0x218A, set: 0x2145, get: 0x2146, label: XSDKValues.onOffLabel),
+        prop("widedr", "D RANGE PRIORITY", cap: 0x2192, set: 0x2156, get: 0x2157, label: XSDKValues.wideDRLabel),
+        prop("liveratio", "LIVE RATIO", cap: 0x3331, set: 0x3332, get: 0x3333, group: .view, label: XSDKValues.liveRatioLabel),
+        prop("frameguide", "FRAME GUIDE", cap: 0x4234, set: 0x4209, get: 0x4210, group: .view, label: XSDKValues.frameGuideLabel),
+        prop("fulltimemf", "FULL TIME MF", cap: 0x218E, set: 0x2148, get: 0x2149, group: .focus, label: XSDKValues.onOffLabel),
+        prop("performance", "PERFORMANCE", cap: 0x4266, set: 0x4262, get: 0x4263, group: .camera, label: XSDKValues.performanceLabel),
+        prop("lockbutton", "LOCK BUTTON", cap: 0x4239, set: 0x4245, get: 0x4246, group: .camera, label: XSDKValues.lockButtonLabel),
+        prop("framenumber", "FRAME NUMBER", cap: 0x407F, set: 0x4058, get: 0x4059, group: .camera, label: XSDKValues.onOffLabel),
+        prop("surround", "SURROUND VIEW", cap: 0x423B, set: 0x423C, get: 0x423D, group: .camera, label: XSDKValues.surroundLabel),
+        prop("flicker", "FLICKERLESS", cap: 0x2063, set: 0x2064, get: 0x2065, group: .camera, label: XSDKValues.onOffLabel),
+        prop("pixelshift", "PIXEL SHIFT INTERVAL", cap: 0x407A, set: 0x407B, get: 0x407C, group: .camera, label: XSDKValues.pixelShiftLabel),
+        prop("interlock", "AE/AF INTERLOCK", cap: 0x2241, set: 0x2265, get: 0x2266, group: .camera, label: XSDKValues.onOffLabel),
+        prop("apertureunit", "APERTURE UNIT", cap: 0x4271, set: 0x4272, get: 0x4273, group: .camera, label: XSDKValues.apertureUnitLabel),
+        XSDKControl(id: "metering", title: "METERING", group: .shooting, cap: { try $0.capMetering() }, read: { try $0.metering() },
+                    write: { try $0.setMetering($1) }, label: XSDKValues.meteringLabel),
+        XSDKControl(id: "drive", title: "DRIVE", group: .shooting, cap: { try $0.capDrive() }, read: { try $0.drive() },
+                    write: { try $0.setDrive($1) }, label: XSDKValues.driveLabel),
+        XSDKControl(id: "kelvin", title: "COLOR TEMP", group: .shooting, cap: { try $0.capKelvin() }, read: { try $0.kelvin() },
+                    write: { try $0.setKelvin($1) }, label: { "\($0) K" }),
         prop("delay", "SELF TIMER", cap: 0x3025, set: 0x3021, get: 0x3022, label: XSDKValues.captureDelayLabel),
         prop("imagesize", "IMAGE SIZE", cap: 0x2180, set: 0x2101, get: 0x2102, label: XSDKValues.imageSizeLabel),
         prop("rawcomp", "RAW COMPRESSION", cap: 0x218F, set: 0x2150, get: 0x2151, label: XSDKValues.rawCompressionLabel),

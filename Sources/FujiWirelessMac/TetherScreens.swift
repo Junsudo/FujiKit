@@ -60,6 +60,24 @@ extension XSDKControl {
         case "livezoom": return "Zoom"
         case "expreview": return "Exposure preview"
         case "delay": return "Self timer"
+        case "imageformat": return "Image format"
+        case "rawdepth": return "RAW bit depth"
+        case "longnr": return "Long exposure NR"
+        case "widedr": return "D range priority"
+        case "liveratio": return "Picture ratio"
+        case "frameguide": return "Frame guide"
+        case "fulltimemf": return "Full time MF"
+        case "performance": return "Performance"
+        case "lockbutton": return "Lock button"
+        case "framenumber": return "Frame number sequence"
+        case "surround": return "Surround view"
+        case "flicker": return "Flicker reduction"
+        case "pixelshift": return "Pixel shift interval"
+        case "interlock": return "AE/AF interlock"
+        case "apertureunit": return "Aperture unit"
+        case "metering": return "Metering"
+        case "drive": return "Drive mode"
+        case "kelvin": return "Color temperature"
         case "afilluminator": return "AF illuminator"
         case "preaf": return "Pre-AF"
         case "instantaf": return "Instant AF"
@@ -1212,7 +1230,7 @@ struct TetherInspector: View {
                     divider
                     section("Focus") { rows(focus) }
                 }
-                let exposure = available(.exposure)
+                let exposure = available(.exposure) + available(.shooting)
                 if !exposure.isEmpty {
                     divider
                     section("Shooting") { rows(exposure) }
@@ -1255,6 +1273,7 @@ struct TetherInspector: View {
                     field("Artist", $tether.artist, submit: tether.applyArtist)
                     field("Copyright", $tether.copyright, submit: tether.applyCopyright)
                     field("Name prefix", $tether.filenamePrefix, submit: tether.applyFilenamePrefix)
+                    field("Comment", $tether.comment, submit: tether.applyComment)
                     Text("Saved in every picture the camera takes, tethered or not. Return to send.")
                         .font(.system(size: 10)).foregroundStyle(TetherTheme.text3)
                         .fixedSize(horizontal: false, vertical: true)

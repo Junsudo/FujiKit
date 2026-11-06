@@ -43,6 +43,10 @@ check("MF assist meter with peaking", XSDKValues.mfAssistLabel(0x1005), "Meter +
 check("auto power off disabled", XSDKValues.autoPowerOffLabel(3), "Off")
 check("focus limiter range", XSDKValues.focusLimiterLabel(3), "Range 2")
 check("signed shift", XSDKValues.signedLabel(4), "+4")
+check("drive mode single", XSDKValues.driveLabel(4), "Single")
+check("metering multi", XSDKValues.meteringLabel(3), "Multi")
+check("D range auto", XSDKValues.wideDRLabel(0x8000), "Auto")
+check("pixel shift interval", XSDKValues.pixelShiftLabel(50), "5 s")
 check("focus cap is eight longs", MemoryLayout<FXFocusPosCap>.size, 64)
 check("face frame is fourteen longs", MemoryLayout<FXFaceFrame>.size, 112)
 

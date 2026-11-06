@@ -150,6 +150,29 @@ public enum XSDKValues {
         return [1: "Standard", 2: "Split image B&W", 3: "Split image color", 12: "Microprism"][v] ?? "\(v)"
     }
 
+    public static func imageFormatLabel(_ v: Int) -> String { [7: "JPEG", 18: "HEIF"][v] ?? "\(v)" }
+    public static func rawDepthLabel(_ v: Int) -> String { [1: "14-bit", 2: "16-bit"][v] ?? "\(v)" }
+    public static func wideDRLabel(_ v: Int) -> String {
+        [0: "Off", 1: "+1", 2: "+2", 3: "+3", 0x8000: "Auto"][v] ?? "\(v)"
+    }
+    public static func liveRatioLabel(_ v: Int) -> String { [1: "Fixed", 2: "Follows image"][v] ?? "\(v)" }
+    public static func frameGuideLabel(_ v: Int) -> String { [1: "Grid 9", 2: "Grid 24"][v] ?? "\(v)" }
+    public static func performanceLabel(_ v: Int) -> String {
+        [1: "Normal", 2: "Economy", 3: "Boost: low light", 4: "Boost: resolution", 5: "Boost: frame rate",
+         6: "Boost: AF", 7: "Boost: afterimage"][v] ?? "\(v)"
+    }
+    public static func lockButtonLabel(_ v: Int) -> String { [1: "Press to lock", 2: "Switch"][v] ?? "\(v)" }
+    public static func surroundLabel(_ v: Int) -> String { [1: "Black", 2: "Semi-transparent", 3: "Line"][v] ?? "\(v)" }
+    public static func pixelShiftLabel(_ v: Int) -> String { v == 0 ? "Shortest" : "\(v / 10) s" }
+    public static func apertureUnitLabel(_ v: Int) -> String { [1: "T-number", 2: "F-number"][v] ?? "\(v)" }
+    public static func meteringLabel(_ v: Int) -> String { [1: "Average", 2: "Center weighted", 3: "Multi", 4: "Center"][v] ?? "\(v)" }
+    public static func driveLabel(_ v: Int) -> String {
+        [2: "Continuous high", 3: "Continuous low", 4: "Single", 5: "Multiple exposure", 6: "Advanced filter",
+         7: "Panorama", 8: "Movie", 9: "HDR", 10: "Bracket AE", 11: "Bracket ISO", 12: "Bracket film",
+         13: "Bracket WB", 14: "Bracket DR", 15: "Bracket focus", 16: "Pixel shift",
+         17: "Continuous crop", 18: "Pixel shift, fewer frames"][v] ?? "\(v)"
+    }
+
     public static func qualityLabel(_ v: Int) -> String {
         let names = [1: "RAW", 2: "FINE", 3: "NORMAL", 4: "RAW + FINE", 5: "RAW + NORMAL",
                      6: "SUPER FINE", 7: "RAW + SUPER FINE"]
