@@ -1,5 +1,6 @@
 import AppKit
 import CoreWLAN
+import Darwin
 import FujiPTP
 import ObjectiveC
 
@@ -36,6 +37,7 @@ final class TetherHotspot: ObservableObject {
     private var on5GHz = false
     private var readySince: Date?
     private var leasesSeen: Date?
+    private var beacon: DiscoveryBeacon?
     let isDemo: Bool
 
     private static let networkName = "GFX Tether"
@@ -144,6 +146,7 @@ final class TetherHotspot: ObservableObject {
                 status = .failed("The access point started but did not get its address.")
                 return
             }
+            beacon = DiscoveryBeacon(host: Self.gateway)
             name = Self.networkName
             ip = Self.gateway
             isOwn = true
@@ -165,6 +168,8 @@ final class TetherHotspot: ObservableObject {
     /// Gives the radio back. Without this the Mac stays off its Wi-Fi network.
     private func shutDown() {
         guard isOwn else { return }
+        beacon?.stop()
+        beacon = nil
         Self.request("off")
         Self.stopAccessPoint()
     }
@@ -218,7 +223,7 @@ final class TetherHotspot: ObservableObject {
     private static let label = "com.fujikit.hotspot"
     private static let daemon = "/Library/LaunchDaemons/\(label).plist"
     private static let tool = "/Library/PrivilegedHelperTools/\(label).sh"
-    private static let version = "# fujikit hotspot helper 5"
+    private static let version = "# fujikit hotspot helper 6"
 
     private static var helperIsCurrent: Bool {
         FileManager.default.fileExists(atPath: daemon)
@@ -256,7 +261,7 @@ final class TetherHotspot: ObservableObject {
           /bin/mkdir -p "$D"
           { /bin/date; /sbin/ifconfig ap1; /sbin/ifconfig en0; /usr/sbin/netstat -rn -f inet; } > "$D/net.txt" 2>&1
           /usr/bin/pkill -f "tcpdump.*fujikit" ; /usr/bin/pkill -x bootpd
-          /usr/sbin/tcpdump -i ap1 -n -U -Z root -w "$D/ap1.pcap" 'arp or icmp or port 67 or port 68 or port 51560 or port 51562' > "$D/tcpdump.log" 2>&1 &
+          /usr/sbin/tcpdump -i ap1 -n -U -Z root -w "$D/ap1.pcap" > "$D/tcpdump.log" 2>&1 &
           /usr/libexec/bootpd -d -v > "$D/bootpd.log" 2>&1 &
           ;;
         off)
@@ -336,5 +341,56 @@ final class TetherHotspot: ObservableObject {
             if text.contains("-128") { return (true, nil) }
             return (false, task.terminationStatus == 0 ? nil : text.trimmingCharacters(in: .whitespacesAndNewlines))
         }.value
+    }
+}
+
+/// Tells a waiting camera that tethering software is here. The SDK sends this
+/// itself but never on ap1, which it does not treat as a network; its listener
+/// on TCP 51560 takes the camera's call all the same, so only the broadcast
+/// has to be supplied.
+private final class DiscoveryBeacon: @unchecked Sendable {
+    private let lock = NSLock()
+    private var running = true
+
+    init(host: String) {
+        let message = Array("DISCOVERY * HTTP/1.1\r\nHOST: \(host)\r\nMX: 5\r\nSERVICE: PCSS/1.0\r\n".utf8) + [0]
+        let parts = host.split(separator: ".").map(String.init)
+        let broadcast = (parts.prefix(3) + ["255"]).joined(separator: ".")
+        let thread = Thread { [self] in send(message, to: broadcast) }
+        thread.name = "fuji.tether.beacon"
+        thread.start()
+    }
+
+    func stop() {
+        lock.lock(); running = false; lock.unlock()
+    }
+
+    private var isRunning: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return running
+    }
+
+    private func send(_ message: [UInt8], to broadcast: String) {
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, 4)
+        var index = Int32(if_nametoindex("ap1"))
+        setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, 4)
+        var to = sockaddr_in()
+        to.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        to.sin_family = sa_family_t(AF_INET)
+        to.sin_port = in_port_t(51562).bigEndian
+        to.sin_addr.s_addr = inet_addr(broadcast)
+        while isRunning {
+            let sent = withUnsafePointer(to: &to) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    sendto(fd, message, message.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            if sent < 0 { NSLog("discovery beacon failed: %s", strerror(errno)) }
+            Thread.sleep(forTimeInterval: 2)
+        }
     }
 }
