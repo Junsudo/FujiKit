@@ -120,6 +120,24 @@ long fx_get_battery(void *h, long o[8]) {
 long fx_get_media_capacity(void *h, long slot, long *blank, long *sectors, long *size, long *card) {
     return p_get(h, 0x4068L, 5L, slot, blank, sectors, size, card);
 }
+long fx_cap_prop3(void *h, long code, long a, long *n, long *l) { return p_cap(h, code, 3L, a, n, l); }
+long fx_set_prop2(void *h, long code, long a, long v) { return p_set(h, code, 2L, a, v); }
+long fx_get_prop2(void *h, long code, long a, long *v) { return p_get(h, code, 2L, a, v); }
+long fx_get_focus_cap(void *h, FXFocusPosCap *c) {
+    long size = (long)sizeof(FXFocusPosCap);
+    c->lSize = size;
+    c->lStructVer = 0x00010000L;
+    return p_cap(h, 0x2259L, 2L, &size, c);
+}
+long fx_get_focus_area(void *h, long direction, long out[3]) { return p_get(h, 0x2206L, 2L, direction, out); }
+long fx_get_face_frames(void *h, long *n, FXFaceFrame *f) { return p_get(h, 0x2166L, 2L, n, f); }
+long fx_get_shutter_count(void *h, long *a, long *b, long *c) { return p_get(h, 0x4113L, 3L, a, b, c); }
+long fx_set_date_time(void *h, long y, long mo, long d, long hh, long mi, long s) {
+    return p_set(h, 0x4001L, 6L, y, mo, d, hh, mi, s);
+}
+long fx_set_artist(void *h, const char *t) { return p_set(h, 0x407DL, 1L, t); }
+long fx_set_copyright(void *h, const char *a, const char *b) { return p_set(h, 0x4045L, 2L, a, b); }
+long fx_set_filename_prefix(void *h, long w, const char *t) { return p_set(h, 0x4047L, 2L, w, t); }
 long fx_set_prop0(void *h, long code) { return p_set(h, code, 0L); }
 long fx_set_prop1(void *h, long code, long p1) { return p_set(h, code, 1L, p1); }
 long fx_get_prop1(void *h, long code, long *p1) { return p_get(h, code, 1L, p1); }

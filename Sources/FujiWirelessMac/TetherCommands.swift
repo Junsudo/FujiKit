@@ -18,6 +18,12 @@ struct TetherCommands: Commands {
             Button("Autofocus") { tether.autofocus() }
                 .keyboardShortcut("f", modifiers: [.command])
                 .disabled(!isConnected || tether.isFocusing || tether.isBlocked)
+            Button("Focus Nearer") { tether.nudgeFocus(steps: 2) }
+                .keyboardShortcut("[", modifiers: [.command])
+                .disabled(!isConnected || !tether.isManualFocus)
+            Button("Focus Farther") { tether.nudgeFocus(steps: -2) }
+                .keyboardShortcut("]", modifiers: [.command])
+                .disabled(!isConnected || !tether.isManualFocus)
             Divider()
             Button("Disconnect") { tether.disconnect() }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
@@ -36,6 +42,13 @@ struct TetherCommands: Commands {
                     }))
             }
             Toggle("Show Each Shot After Taking It", isOn: $tether.autoReview)
+            Divider()
+            Button("Zoom Liveview In") { tether.stepZoom(1) }
+                .keyboardShortcut("=", modifiers: [.command])
+                .disabled(!isConnected)
+            Button("Zoom Liveview Out") { tether.stepZoom(-1) }
+                .keyboardShortcut("-", modifiers: [.command])
+                .disabled(!isConnected)
             Divider()
         }
     }

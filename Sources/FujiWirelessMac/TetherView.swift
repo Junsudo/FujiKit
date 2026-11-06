@@ -106,6 +106,14 @@ final class TetherSession: ObservableObject {
     @Published private(set) var framesLeft: Int?
     @Published private(set) var buffered = 0
     @Published private(set) var saveTarget: TetherSaveTarget = .macAndCard
+    @Published private(set) var faces: [XSDKCamera.Face] = []
+    @Published private(set) var shutterCount: Int?
+    @Published private(set) var cardProblem: String?
+    @Published private(set) var focusPosition: Int?
+    @Published private(set) var focusRange: (infinity: Int, near: Int, step: Int)?
+    @Published var artist: String { didSet { UserDefaults.standard.set(artist, forKey: "tether.artist") } }
+    @Published var copyright: String { didSet { UserDefaults.standard.set(copyright, forKey: "tether.copyright") } }
+    @Published var filenamePrefix: String { didSet { UserDefaults.standard.set(filenamePrefix, forKey: "tether.prefix") } }
     @Published var overlays: Set<TetherOverlay> {
         didSet { UserDefaults.standard.set(overlays.map(\.rawValue), forKey: "tether.overlays") }
     }
@@ -165,6 +173,9 @@ final class TetherSession: ObservableObject {
         self.hotspot = hotspot ?? TetherHotspot()
         let d = UserDefaults.standard
         cameraIP = d.string(forKey: "tether.ip") ?? ""
+        artist = d.string(forKey: "tether.artist") ?? ""
+        copyright = d.string(forKey: "tether.copyright") ?? ""
+        filenamePrefix = d.string(forKey: "tether.prefix") ?? ""
         autoReview = d.object(forKey: "tether.autoReview") as? Bool ?? true
         overlays = Set((d.stringArray(forKey: "tether.overlays") ?? ["histogram"]).compactMap(TetherOverlay.init(rawValue:)))
         saveFolder = d.url(forKey: "tether.folder")
@@ -264,6 +275,10 @@ final class TetherSession: ObservableObject {
             try? FileManager.default.createDirectory(at: saveFolder, withIntermediateDirectories: true)
             loadEarlierShots()
             startPump(cam)
+            Task.detached { [weak self] in
+                let range = cam.focusRange()
+                await self?.setFocusRange(range)
+            }
             return true
         }
     }
@@ -287,6 +302,8 @@ final class TetherSession: ObservableObject {
         isShooting = false
         afBox = nil
     }
+
+    private func setFocusRange(_ range: (infinity: Int, near: Int, step: Int)?) { focusRange = range }
 
     /// The folder's last shots, so the filmstrip carries on from the last session.
     private func loadEarlierShots() {
@@ -391,6 +408,12 @@ final class TetherSession: ObservableObject {
         var battery: Int??
         var framesLeft: Int??
         var buffered: Int?
+        var shutterCount: Int?
+        var mediaStatus: Int?
+        var liveViewOff = false
+        var focusArea: (h: Int, v: Int)?
+        var focusPosition: Int?
+        var faces: [XSDKCamera.Face]?
     }
 
     private func startPump(_ cam: XSDKCamera) {
@@ -481,9 +504,20 @@ final class TetherSession: ObservableObject {
             (control.id, try? control.read(cam), (caps || look) ? ((try? control.cap(cam)) ?? []) : nil)
         }
         s.buffered = try? cam.bufferedFrames()
+        s.focusPosition = try? cam.focusPosition()
+        s.faces = cam.faces()
+        if look { s.focusArea = cam.focusArea() }
         if status {
             s.battery = .some(cam.batteryPercent())
             s.framesLeft = .some(cam.cardFramesLeft())
+            s.shutterCount = cam.shutterCount()
+            s.mediaStatus = cam.mediaStatus()
+            // The SDK can drop liveview by itself; bring it back rather than
+            // leave a frozen picture.
+            if cam.isLiveViewOn() == false {
+                s.liveViewOff = true
+                try? cam.startLiveView()
+            }
         }
         return s
     }
@@ -495,6 +529,14 @@ final class TetherSession: ObservableObject {
         if let b = s.battery { battery = b }
         if let f = s.framesLeft { framesLeft = f }
         if let b = s.buffered { buffered = b }
+        if let c = s.shutterCount { shutterCount = c }
+        if let m = s.mediaStatus {
+            cardProblem = XSDKValues.mediaProblem(m)
+        }
+        if let a = s.focusArea, !isFocusing { afBox = a }
+        if let p = s.focusPosition { focusPosition = p }
+        if let f = s.faces { faces = f }
+        if s.liveViewOff { show("Liveview restarted", .info) }
     }
 
     private nonisolated static func stem() -> String {
@@ -604,6 +646,50 @@ final class TetherSession: ObservableObject {
         }
     }
 
+    // MARK: Focus and picture aids
+
+    var isManualFocus: Bool { controls["focus"]?.value == 1 }
+
+    /// Moves the lens from where it is, in the SDK's smallest steps.
+    func nudgeFocus(steps: Int) {
+        guard let cam = camera, let at = focusPosition, let range = focusRange, !isBlocked else { return }
+        let low = min(range.infinity, range.near), high = max(range.infinity, range.near)
+        let direction = range.near > range.infinity ? 1 : -1
+        let target = min(high, max(low, at + steps * range.step * direction))
+        focusPosition = target
+        Task.detached { [weak self] in
+            let failure = Self.attempt { try cam.setFocusPosition(target) }
+            if let failure { await self?.show("Focus: \(failure)", .warn) }
+        }
+    }
+
+    func stepZoom(_ delta: Int) {
+        if let zoom = XSDKControl.all.first(where: { $0.id == "livezoom" }) { step(zoom, by: delta) }
+    }
+
+    func setClock() { apply("Camera clock set") { try $0.setClock(to: Date()) } }
+    func applyArtist() { let text = artist; apply("Artist saved") { try $0.setArtist(text) } }
+    func applyCopyright() { let text = copyright; apply("Copyright saved") { try $0.setCopyright(text) } }
+
+    /// Four capitals or digits, as the camera's own EDIT FILE NAME screen allows.
+    func applyFilenamePrefix() {
+        let clean = String(filenamePrefix.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(4))
+        filenamePrefix = clean
+        guard clean.count == 4 else {
+            show("A file name prefix is four letters or digits", .warn)
+            return
+        }
+        apply("File name prefix saved") { try $0.setFilenamePrefix(clean) }
+    }
+
+    private func apply(_ done: String, _ body: @escaping @Sendable (XSDKCamera) throws -> Void) {
+        guard let cam = camera, !isBlocked else { return }
+        Task.detached { [weak self] in
+            let failure = Self.attempt { try body(cam) }
+            await self?.show(failure ?? done, failure == nil ? .ok : .warn)
+        }
+    }
+
     // MARK: Shooting
 
     func shoot() {
@@ -706,6 +792,10 @@ extension TetherSession {
         s.battery = 82
         s.framesLeft = 412
         s.afBox = (1, 1)
+        s.shutterCount = 18342
+        s.focusRange = (0, 4000, 4)
+        s.focusPosition = 1500
+        s.faces = [XSDKCamera.Face(x: 0.40, y: 0.42, width: 0.07, height: 0.11, isEye: false, isSelected: true)]
         s.afState = .locked
         let fixed: [String: (Int, [Int])] = [
             "ae": (1, [1, 3, 4, 6]),

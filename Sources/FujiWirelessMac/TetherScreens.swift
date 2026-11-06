@@ -48,6 +48,20 @@ extension XSDKControl {
         case "chrome": return "Color chrome"
         case "chromeblue": return "Chrome FX blue"
         case "skin": return "Smooth skin"
+        case "afmode": return "AF mode"
+        case "afpriority": return "AF priority"
+        case "focuspoints": return "Focus points"
+        case "focusspeed": return "Focus speed"
+        case "face": return "Face detection"
+        case "eyeaf": return "Eye AF"
+        case "subject": return "Subject detection"
+        case "livesize": return "Picture size"
+        case "livequality": return "Picture quality"
+        case "livezoom": return "Zoom"
+        case "expreview": return "Exposure preview"
+        case "delay": return "Self timer"
+        case "imagesize": return "Image size"
+        case "rawcomp": return "RAW compression"
         default: return title.capitalized
         }
     }
@@ -511,7 +525,11 @@ private struct TetherTopBar: View {
             if let b = tether.battery {
                 status(batterySymbol, "\(b)%", tint: b <= 20 ? TetherTheme.accent : TetherTheme.text2)
             }
-            if let f = tether.framesLeft { status("sdcard", "\(f)", tint: TetherTheme.text2) }
+            if let problem = tether.cardProblem {
+                status("sdcard", problem, tint: TetherTheme.accent)
+            } else if let f = tether.framesLeft {
+                status("sdcard", "\(f)", tint: TetherTheme.text2)
+            }
             if tether.buffered > 0 { status("square.stack.3d.down.right", "\(tether.buffered)", tint: TetherTheme.accent) }
             if tether.fps > 0 {
                 Text(String(format: "%.0f fps", tether.fps))
@@ -597,6 +615,9 @@ struct TetherPreview: View {
                 if let box = tether.afBox {
                     AFMark(x: (Double(box.h + 4) - 0.5) / 7, y: (Double(4 - box.v) - 0.5) / 7, color: afColor, imageRect: rect)
                 }
+                ForEach(Array(tether.faces.enumerated()), id: \.offset) { _, face in
+                    FaceMark(face: face, imageRect: rect)
+                }
                 if histogramOnPicture, tether.overlays.contains(.histogram), tether.frame != nil {
                     HistogramOverlay(image: tether.frame)
                         .frame(width: 180, height: 90)
@@ -610,6 +631,11 @@ struct TetherPreview: View {
                 tether.focus(atX: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
             }
             .overlay(alignment: .bottom) { transferPill }
+            .overlay(alignment: .bottom) {
+                if tether.isManualFocus, tether.focusRange != nil, tether.transfer == nil {
+                    TetherFocusPill(tether: tether).padding(.bottom, 26)
+                }
+            }
             .overlay { reconnectLayer }
             .overlay {
                 // The camera's blackout: the shot is felt before it arrives.
@@ -677,6 +703,54 @@ struct TetherPreview: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(TetherTheme.line))
             }
         }
+    }
+}
+
+/// A face or eye the camera found; the one it is focusing on is brighter.
+private struct FaceMark: View {
+    let face: XSDKCamera.Face
+    let imageRect: CGRect
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 3)
+            .stroke(face.isSelected ? TetherTheme.good : Color.white.opacity(0.65), lineWidth: 1.5)
+            .frame(width: imageRect.width * face.width, height: imageRect.height * face.height)
+            .position(x: imageRect.minX + imageRect.width * (face.x + face.width / 2),
+                      y: imageRect.minY + imageRect.height * (face.y + face.height / 2))
+            .allowsHitTesting(false)
+    }
+}
+
+/// Manual focus, in place of the lens ring: arrows for coarse and fine, a
+/// meter for where the lens sits between near and infinity.
+private struct TetherFocusPill: View {
+    @ObservedObject var tether: TetherSession
+
+    private var fraction: Double {
+        guard let at = tether.focusPosition, let r = tether.focusRange, r.near != r.infinity else { return 0 }
+        return min(1, max(0, Double(at - r.near) / Double(r.infinity - r.near)))
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            IconButton(symbol: "chevron.left.2", help: "Nearer, large step") { tether.nudgeFocus(steps: 20) }
+            IconButton(symbol: "chevron.left", help: "Nearer (⌘[)") { tether.nudgeFocus(steps: 2) }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(TetherTheme.control).frame(height: 3)
+                    Circle().fill(TetherTheme.accent).frame(width: 9, height: 9)
+                        .offset(x: fraction * (geo.size.width - 9))
+                }
+                .frame(maxHeight: .infinity)
+            }
+            .frame(width: 130)
+            .padding(.horizontal, 6)
+            IconButton(symbol: "chevron.right", help: "Farther (⌘])") { tether.nudgeFocus(steps: -2) }
+            IconButton(symbol: "chevron.right.2", help: "Farther, large step") { tether.nudgeFocus(steps: -20) }
+        }
+        .padding(.horizontal, 6).frame(height: 36)
+        .background(Capsule().fill(TetherTheme.panel.opacity(0.94)))
+        .overlay(Capsule().stroke(TetherTheme.line))
     }
 }
 
@@ -1141,6 +1215,16 @@ struct TetherInspector: View {
                     divider
                 }
                 section("Save to") { destination }
+                let view = available(.view)
+                if !view.isEmpty {
+                    divider
+                    section("Liveview") { rows(view) }
+                }
+                let focus = available(.focus)
+                if !focus.isEmpty {
+                    divider
+                    section("Focus") { rows(focus) }
+                }
                 let exposure = available(.exposure)
                 if !exposure.isEmpty {
                     divider
@@ -1162,11 +1246,49 @@ struct TetherInspector: View {
                             .controlSize(.mini)
                     }
                     .help("Dials and buttons on the camera stop working while this is on.")
+                    if let count = tether.shutterCount {
+                        HStack {
+                            Text("Shutter count").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
+                            Spacer()
+                            Text(count.formatted()).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                                .foregroundStyle(TetherTheme.text)
+                        }
+                    }
+                    HStack {
+                        Text("Clock").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
+                        Spacer()
+                        Button("Set from Mac") { tether.setClock() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12, weight: .medium)).foregroundStyle(TetherTheme.accent)
+                    }
+                }
+                divider
+                section("File info") {
+                    field("Artist", $tether.artist, submit: tether.applyArtist)
+                    field("Copyright", $tether.copyright, submit: tether.applyCopyright)
+                    field("Name prefix", $tether.filenamePrefix, submit: tether.applyFilenamePrefix)
+                    Text("Saved in every picture the camera takes, tethered or not. Return to send.")
+                        .font(.system(size: 10)).foregroundStyle(TetherTheme.text3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
         .scrollIndicators(.never)
         .background(TetherTheme.panel)
+    }
+
+    private func field(_ name: String, _ text: Binding<String>, submit: @escaping () -> Void) -> some View {
+        HStack {
+            Text(name).font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
+            Spacer(minLength: 8)
+            TextField("", text: text)
+                .textFieldStyle(.plain)
+                .multilineTextAlignment(.trailing)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(TetherTheme.text)
+                .onSubmit(submit)
+        }
+        .frame(height: 24)
     }
 
     private var divider: some View { Rectangle().fill(TetherTheme.line).frame(height: 1) }

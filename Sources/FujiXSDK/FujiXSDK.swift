@@ -246,8 +246,6 @@ public final class XSDKCamera: @unchecked Sendable {
 
     /// Quality fine, size L (1280), mode 1, then start.
     public func startLiveView() throws {
-        try? setProp(0x3323, 1)
-        try? setProp(0x3325, 1)
         try? setProp(0x332F, 1)
         try setProp(0x3301)
     }
@@ -323,6 +321,86 @@ public final class XSDKCamera: @unchecked Sendable {
 
     /// 1 searching, 2 focused, 3 failed, 4 idle.
     public func afStatus() -> Int? { try? getProp(0x220A) }
+    /// One face or eye the camera sees, as fractions of the picture.
+    public struct Face: Equatable, Sendable {
+        public let x, y, width, height: Double
+        public let isEye: Bool
+        public let isSelected: Bool
+        public init(x: Double, y: Double, width: Double, height: Double, isEye: Bool, isSelected: Bool) {
+            self.x = x; self.y = y; self.width = width; self.height = height
+            self.isEye = isEye; self.isSelected = isSelected
+        }
+    }
+
+    public func faces() -> [Face] {
+        var frames = [FXFaceFrame](repeating: FXFaceFrame(), count: 64)
+        var count = 16
+        guard (try? call("GetDetectedFaceFrame") { h in
+            frames.withUnsafeMutableBufferPointer { fx_get_face_frames(h, &count, $0.baseAddress) }
+        }) != nil else { return [] }
+        return frames.prefix(max(0, min(count, 64))).filter { $0.lDisp != 0 }.map {
+            Face(x: Double($0.lX) / 1024, y: Double($0.lY) / 1024,
+                 width: Double($0.lLength_H) / 1024, height: Double($0.lLength_V) / 1024,
+                 isEye: $0.lType == 2 || $0.lType == 3, isSelected: $0.lSelected != 0)
+        }
+    }
+
+    /// Focus lens travel: infinity end, near end, and the smallest move.
+    public func focusRange() -> (infinity: Int, near: Int, step: Int)? {
+        var cap = FXFocusPosCap()
+        guard (try? call("CapFocusPos") { fx_get_focus_cap($0, &cap) }) != nil, cap.lDepthCap != 0 else { return nil }
+        return (cap.lPlsINF, cap.lPlsMOD, max(1, cap.lMinStep))
+    }
+    public func focusPosition() throws -> Int { try getProp(0x2208) }
+    public func setFocusPosition(_ v: Int) throws { try setProp(0x2207, v) }
+
+    /// The AF frame as SetFocusArea takes it: -3..3 each way.
+    public func focusArea() -> (h: Int, v: Int)? {
+        var out = [0, 0, 0]
+        guard (try? call("GetFocusArea") { h in out.withUnsafeMutableBufferPointer { fx_get_focus_area(h, 1, $0.baseAddress) } }) != nil else { return nil }
+        return (out[0], out[1])
+    }
+
+    public func shutterCount() -> Int? {
+        var front = 0, total = 0, exchange = 0
+        guard (try? call("GetShutterCountEx") { fx_get_shutter_count($0, &front, &total, &exchange) }) != nil else { return nil }
+        return total > 0 ? total : front
+    }
+
+    /// Card in slot 1, as SDK_MEDIASTATUS.
+    public func mediaStatus() -> Int? {
+        var v = 0
+        return (try? call("GetMediaStatus") { fx_get_prop2($0, 0x4070, 1, &v) }) != nil ? v : nil
+    }
+
+    public func isLiveViewOn() -> Bool? { (try? getProp(0x332D)).map { $0 == 1 } }
+
+    public func setClock(to date: Date) throws {
+        let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        try call("SetDateTime") { fx_set_date_time($0, c.year ?? 2026, c.month ?? 1, c.day ?? 1, c.hour ?? 0, c.minute ?? 0, c.second ?? 0) }
+    }
+    public func setArtist(_ text: String) throws { try call("SetArtist") { fx_set_artist($0, text) } }
+    public func setCopyright(_ text: String) throws { try call("SetCopyright") { fx_set_copyright($0, text, "") } }
+    /// The four letters that start sRGB file names on the card.
+    public func setFilenamePrefix(_ text: String) throws { try call("SetFilenamePrefix") { fx_set_filename_prefix($0, 1, text) } }
+
+    fileprivate func capProp3(_ code: Int, _ first: Int) throws -> [Int] {
+        var count = 0
+        try call("CapProp") { fx_cap_prop3($0, code, first, &count, nil) }
+        guard count > 0 else { return [] }
+        var values = [Int](repeating: 0, count: count)
+        try call("CapProp") { h in values.withUnsafeMutableBufferPointer { fx_cap_prop3(h, code, first, &count, $0.baseAddress) } }
+        return values
+    }
+    fileprivate func getProp2(_ code: Int, _ first: Int) throws -> Int {
+        var v = 0
+        try call("GetProp") { fx_get_prop2($0, code, first, &v) }
+        return v
+    }
+    fileprivate func setProp2(_ code: Int, _ first: Int, _ v: Int) throws {
+        try call("SetProp") { fx_set_prop2($0, code, first, v) }
+    }
+
     /// Drops the next waiting image without reading it.
     public func discardImage() throws { try call("DeleteImage") { fx_delete_image($0) } }
 
@@ -347,7 +425,7 @@ public final class XSDKCamera: @unchecked Sendable {
 /// One adjustable camera setting: how to ask what is allowed right now, read
 /// it, write it, and show it. The tether screen is built from this table.
 public struct XSDKControl: Identifiable, @unchecked Sendable {
-    public enum Group { case exposure, look }
+    public enum Group { case exposure, look, focus, view }
     public let id: String
     public let title: String
     public let group: Group
@@ -362,6 +440,17 @@ public struct XSDKControl: Identifiable, @unchecked Sendable {
                     cap: { try $0.capProp(cap) }, read: { try $0.getProp(get) },
                     write: { try $0.setProp(set, $1) }, label: label)
     }
+
+    /// A setting that also names the camera's orientation or focus mode.
+    private static func prop2(_ id: String, _ title: String, cap: Int, set: Int, get: Int, group: Group,
+                              first: @escaping @Sendable (XSDKCamera) -> Int, label: @escaping (Int) -> String) -> XSDKControl {
+        XSDKControl(id: id, title: title, group: group,
+                    cap: { try $0.capProp3(cap, first($0)) }, read: { try $0.getProp2(get, first($0)) },
+                    write: { try $0.setProp2(set, first($0), $1) }, label: label)
+    }
+
+    /// 1 for AF-S and manual, 2 for AF-C.
+    private static let afItem: @Sendable (XSDKCamera) -> Int = { (try? $0.getProp(0x2202)) == 0x8002 ? 2 : 1 }
 
     public static let all: [XSDKControl] = [
         XSDKControl(id: "ae", title: "MODE", group: .exposure, cap: { try $0.capAEMode() }, read: { try $0.aeMode() },
@@ -379,6 +468,20 @@ public struct XSDKControl: Identifiable, @unchecked Sendable {
         XSDKControl(id: "dr", title: "DR", group: .exposure, cap: { try $0.capDynamicRange() }, read: { try $0.dynamicRange() },
                     write: { try $0.setDynamicRange($1) }, label: XSDKValues.dynamicRangeLabel),
         prop("focus", "FOCUS", cap: 0x2209, set: 0x2201, get: 0x2202, group: .exposure, label: XSDKValues.focusModeLabel),
+        prop2("afmode", "AF MODE", cap: 0x2234, set: 0x2203, get: 0x2204, group: .focus, first: { _ in 0 }, label: XSDKValues.afModeLabel),
+        prop2("afpriority", "AF PRIORITY", cap: 0x2237, set: 0x2217, get: 0x2218, group: .focus, first: afItem, label: XSDKValues.afPriorityLabel),
+        prop("focuspoints", "FOCUS POINTS", cap: 0x223E, set: 0x2257, get: 0x2258, group: .focus) { "\($0)" },
+        prop("focusspeed", "FOCUS SPEED", cap: 0x227C, set: 0x227D, get: 0x227E, group: .focus) { "\($0)" },
+        prop("face", "FACE", cap: 0x2187, set: 0x2135, get: 0x2136, group: .focus, label: XSDKValues.onOffLabel),
+        prop("eyeaf", "EYE AF", cap: 0x223D, set: 0x2255, get: 0x2256, group: .focus, label: XSDKValues.eyeAFLabel),
+        prop("subject", "SUBJECT", cap: 0x2245, set: 0x2246, get: 0x2247, group: .focus, label: XSDKValues.subjectLabel),
+        prop("livesize", "LIVE SIZE", cap: 0x332A, set: 0x3325, get: 0x3326, group: .view, label: XSDKValues.liveSizeLabel),
+        prop("livequality", "LIVE QUALITY", cap: 0x3329, set: 0x3323, get: 0x3324, group: .view, label: XSDKValues.liveQualityLabel),
+        prop("livezoom", "LIVE ZOOM", cap: 0x332B, set: 0x3327, get: 0x3328, group: .view, label: XSDKValues.liveZoomLabel),
+        prop("expreview", "EXPOSURE PREVIEW", cap: 0x4233, set: 0x4205, get: 0x4206, group: .view, label: XSDKValues.exposurePreviewLabel),
+        prop("delay", "SELF TIMER", cap: 0x3025, set: 0x3021, get: 0x3022, label: XSDKValues.captureDelayLabel),
+        prop("imagesize", "IMAGE SIZE", cap: 0x2180, set: 0x2101, get: 0x2102, label: XSDKValues.imageSizeLabel),
+        prop("rawcomp", "RAW COMPRESSION", cap: 0x218F, set: 0x2150, get: 0x2151, label: XSDKValues.rawCompressionLabel),
         prop("film", "FILM SIM", cap: 0x2183, set: 0x2121, get: 0x2122, label: XSDKValues.filmLabel),
         prop("quality", "QUALITY", cap: 0x2185, set: 0x2129, get: 0x2130, label: XSDKValues.qualityLabel),
         prop("highlight", "HIGHLIGHT", cap: 0x2188, set: 0x2141, get: 0x2142, label: XSDKValues.toneLabel),

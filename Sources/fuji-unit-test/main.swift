@@ -28,6 +28,20 @@ check("tap top left", FujiHelpers.tapToFujiGrid(xf: 0, yf: 0) == (-3, 3), true)
 check("tap bottom right", FujiHelpers.tapToFujiGrid(xf: 1, yf: 1) == (3, -3), true)
 
 
+// ====== Labels and layouts for the wider control set ======
+check("liveview zoom ladder is out of order in the SDK", XSDKValues.liveZoomLabel(4), "×4")
+check("liveview zoom with a fraction", XSDKValues.liveZoomLabel(10), "×13.1")
+check("liveview zoom code 0x11", XSDKValues.liveZoomLabel(0x11), "×12")
+check("AF mode single point", XSDKValues.afModeLabel(0x8001), "Single point")
+check("self timer in seconds", XSDKValues.captureDelayLabel(10000), "10 s")
+check("self timer off", XSDKValues.captureDelayLabel(0), "Off")
+check("image size L 4:3", XSDKValues.imageSizeLabel(14), "L 4:3")
+check("card fine has no problem text", XSDKValues.mediaProblem(1) == nil, true)
+check("card missing", XSDKValues.mediaProblem(3), "No card")
+check("focus cap is eight longs", MemoryLayout<FXFocusPosCap>.size, 64)
+check("face frame is fourteen longs", MemoryLayout<FXFaceFrame>.size, 112)
+
+
 // ====== Earlier shots in the save folder ======
 let shotNames = ["GFX_20261105_120000.RAF", "GFX_20261105_120000.JPG", "GFX_20261105_120000-1.JPG",
                  "GFX_20261104_090000.JPG", "notes.txt", ".DS_Store", "IMG_1.JPG"]

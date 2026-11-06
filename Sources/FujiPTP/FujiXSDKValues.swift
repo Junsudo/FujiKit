@@ -93,6 +93,44 @@ public enum XSDKValues {
 
     public static func dynamicRangeLabel(_ v: Int) -> String { v == 0xFFFF ? "AUTO" : "DR\(v)" }
 
+    public static func liveSizeLabel(_ v: Int) -> String { [1: "Large", 2: "Medium", 3: "Small"][v] ?? "\(v)" }
+    public static func liveQualityLabel(_ v: Int) -> String { [1: "Fine", 2: "Normal", 3: "Basic"][v] ?? "\(v)" }
+
+    /// Named in the SDK by ten times the ratio, numbered out of order.
+    public static func liveZoomLabel(_ v: Int) -> String {
+        let tenths = [1: 10, 2: 25, 3: 60, 4: 40, 5: 80, 6: 160, 7: 20, 8: 33, 9: 66, 10: 131, 11: 240, 12: 197, 17: 120]
+        guard let t = tenths[v] else { return "\(v)" }
+        return t % 10 == 0 ? "×\(t / 10)" : "×\(t / 10).\(t % 10)"
+    }
+
+    public static func onOffLabel(_ v: Int) -> String { [1: "On", 2: "Off"][v] ?? "\(v)" }
+    public static func eyeAFLabel(_ v: Int) -> String {
+        [1: "Off", 2: "Auto", 3: "Right eye first", 4: "Left eye first"][v] ?? "\(v)"
+    }
+    public static func subjectLabel(_ v: Int) -> String {
+        [1: "Off", 2: "Animal", 3: "Bird", 4: "Car", 5: "Motorcycle", 6: "Airplane", 7: "Train"][v] ?? "\(v)"
+    }
+    public static func exposurePreviewLabel(_ v: Int) -> String {
+        [1: "Exposure and WB", 2: "WB only", 3: "Off"][v] ?? "\(v)"
+    }
+    public static func afModeLabel(_ v: Int) -> String {
+        [0x0002: "Multi", 0x8001: "Single point", 0x8002: "Zone", 0x8003: "Wide/Tracking", 0x8004: "All"][v] ?? "\(v)"
+    }
+    public static func afPriorityLabel(_ v: Int) -> String { [1: "Release", 2: "Focus"][v] ?? "\(v)" }
+    public static func captureDelayLabel(_ v: Int) -> String { v == 0 ? "Off" : "\(v / 1000) s" }
+    public static func rawCompressionLabel(_ v: Int) -> String {
+        [1: "Uncompressed", 2: "Lossless", 3: "Lossy"][v] ?? "\(v)"
+    }
+    public static func imageSizeLabel(_ v: Int) -> String {
+        let names = [1: "S 3:2", 2: "S 16:9", 3: "S 1:1", 4: "M 3:2", 5: "M 16:9", 6: "M 1:1", 7: "L 3:2", 8: "L 16:9", 9: "L 1:1", 10: "S 4:3", 11: "S 65:24", 12: "S 5:4", 13: "S 7:6", 14: "L 4:3", 15: "L 65:24", 16: "L 5:4", 17: "L 7:6", 18: "M 4:3", 19: "M 65:24", 20: "M 5:4", 21: "M 7:6", 22: "L 3:4", 23: "L 17:6", 24: "M 3:4", 25: "M 17:6", 26: "S 3:4", 27: "S 17:6"]
+        return names[v] ?? "\(v)"
+    }
+    /// What the card in a slot is doing, when it is not simply fine.
+    public static func mediaProblem(_ v: Int) -> String? {
+        [2: "Card is write protected", 3: "No card", 4: "Card needs formatting", 5: "Card error",
+         6: "Card folder is full", 7: "Card is full", 9: "Card is not compatible"][v]
+    }
+
     public static func qualityLabel(_ v: Int) -> String {
         let names = [1: "RAW", 2: "FINE", 3: "NORMAL", 4: "RAW + FINE", 5: "RAW + NORMAL",
                      6: "SUPER FINE", 7: "RAW + SUPER FINE"]

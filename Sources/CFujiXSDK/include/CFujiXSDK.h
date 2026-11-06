@@ -104,6 +104,28 @@ long fx_delete_image(void *handle);
 
 /// XSDK_SetProp(h, code, 0) / (h, code, 1, p1); XSDK_GetProp(h, code, 1, &p1);
 /// XSDK_CapProp(h, code, 2, &num, list).
+/// SDK_FOCUS_POS_CAP: eight longs.
+typedef struct {
+    long lSize, lStructVer, lPlsINF, lPlsMOD, lOverINF, lOverMOD, lDepthCap, lMinStep;
+} FXFocusPosCap;
+
+/// SDK_FaceFrameInfo. Positions and lengths are in percent, 100% = 1024.
+typedef struct {
+    long lID, lTime, lX, lY, lLength_H, lLength_V, lColorR, lColorG, lColorB,
+         lAlpha, lType, lLikeness, lDisp, lSelected;
+} FXFaceFrame;
+
+long fx_cap_prop3(void *handle, long apiCode, long first, long *num, long *list);
+long fx_set_prop2(void *handle, long apiCode, long first, long value);
+long fx_get_prop2(void *handle, long apiCode, long first, long *value);
+long fx_get_focus_cap(void *handle, FXFocusPosCap *cap);
+long fx_get_focus_area(void *handle, long direction, long out[3]);
+long fx_get_face_frames(void *handle, long *num, FXFaceFrame *frames);
+long fx_get_shutter_count(void *handle, long *front, long *total, long *exchange);
+long fx_set_date_time(void *handle, long year, long month, long day, long hour, long minute, long second);
+long fx_set_artist(void *handle, const char *text);
+long fx_set_copyright(void *handle, const char *first, const char *second);
+long fx_set_filename_prefix(void *handle, long which, const char *text);
 long fx_set_prop0(void *handle, long apiCode);
 long fx_set_prop1(void *handle, long apiCode, long p1);
 long fx_get_prop1(void *handle, long apiCode, long *p1);
