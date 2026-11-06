@@ -132,6 +132,7 @@ final class TetherSession: ObservableObject {
     private var writers: Set<String> = []
     private var reviewCloseTask: Task<Void, Never>?
     private let shared = PumpShared()
+    private let closing = DispatchGroup()
 
     /// State the main actor and the pump thread both touch.
     private final class PumpShared: @unchecked Sendable {
@@ -183,7 +184,11 @@ final class TetherSession: ObservableObject {
         shared.folder = saveFolder
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.disconnect() }
+            MainActor.assumeIsolated {
+                self?.disconnect()
+                // Quitting must not outrun the camera getting its setting back.
+                _ = self?.closing.wait(timeout: .now() + 1.5)
+            }
         }
     }
 
@@ -254,6 +259,7 @@ final class TetherSession: ObservableObject {
                 let info = try cam.open()
                 try? cam.setPriority(priority)
                 try? cam.startLiveView()
+                Self.holdCameraAwake(cam)
                 return .success((info, try? cam.mediaRecord()))
             } catch { return .failure(error) }
         }.value
@@ -289,9 +295,12 @@ final class TetherSession: ObservableObject {
         reconnectAttempt = nil
         let cam = camera
         camera = nil
-        Task.detached {
+        closing.enter()
+        Task.detached { [closing] in
+            if let cam { Self.releaseCamera(cam) }
             try? cam?.stopLiveView()
             cam?.close()
+            closing.leave()
         }
         phase = .idle
         frame = nil
@@ -345,6 +354,21 @@ final class TetherSession: ObservableObject {
         fps = 0
         reconnectAttempt = 1
         startSearch(reconnecting: true)
+    }
+
+    /// The camera's own value is kept on disk, and only the first time: after
+    /// a crash the camera already reads Off, and that must not become "original".
+    private nonisolated static func holdCameraAwake(_ cam: XSDKCamera) {
+        guard let original = cam.holdAwake() else { return }
+        let d = UserDefaults.standard
+        if d.object(forKey: "tether.autoPowerOriginal") == nil { d.set(original, forKey: "tether.autoPowerOriginal") }
+    }
+
+    private nonisolated static func releaseCamera(_ cam: XSDKCamera) {
+        let d = UserDefaults.standard
+        guard let original = d.object(forKey: "tether.autoPowerOriginal") as? Int else { return }
+        cam.restoreAutoPowerOff(original)
+        d.removeObject(forKey: "tether.autoPowerOriginal")
     }
 
     private func applyPriority() {

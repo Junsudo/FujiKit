@@ -373,6 +373,15 @@ public final class XSDKCamera: @unchecked Sendable {
         return (try? call("GetMediaStatus") { fx_get_prop2($0, 0x4070, 1, &v) }) != nil ? v : nil
     }
 
+    /// Turns auto power off off, so the camera cannot sleep out of a session.
+    /// Returns the value it had, nil when the camera has no such setting.
+    public func holdAwake() -> Int? {
+        guard let current = try? getProp(0x411C), (try? capProp(0x411A))?.contains(3) == true else { return nil }
+        if current != 3 { try? setProp(0x411B, 3) }
+        return current
+    }
+    public func restoreAutoPowerOff(_ value: Int) { try? setProp(0x411B, value) }
+
     public func isLiveViewOn() -> Bool? { (try? getProp(0x332D)).map { $0 == 1 } }
 
     public func setClock(to date: Date) throws {
