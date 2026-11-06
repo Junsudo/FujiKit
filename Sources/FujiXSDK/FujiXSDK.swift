@@ -384,6 +384,46 @@ public final class XSDKCamera: @unchecked Sendable {
     /// The four letters that start sRGB file names on the card.
     public func setFilenamePrefix(_ text: String) throws { try call("SetFilenamePrefix") { fx_set_filename_prefix($0, 1, text) } }
 
+    /// White balance shift for the current mode: red and blue.
+    fileprivate func wbTuneRange() throws -> (r: [Int], b: [Int]) {
+        let mode = try wb()
+        var rMin = 0, bMin = 0, rMax = 0, bMax = 0
+        try call("CapWhiteBalanceTune") { fx_cap_wb_tune($0, mode, &rMin, &bMin, &rMax, &bMax) }
+        guard rMin <= rMax, bMin <= bMax else { return ([], []) }
+        return (Array(rMin...rMax), Array(bMin...bMax))
+    }
+    fileprivate func wbTune() throws -> (r: Int, b: Int) {
+        let mode = try wb()
+        var r = 0, b = 0
+        try call("GetWhiteBalanceTune") { fx_get_wb_tune($0, mode, &r, &b) }
+        return (r, b)
+    }
+    fileprivate func setWBTune(r: Int, b: Int) throws {
+        let mode = try wb()
+        try call("SetWhiteBalanceTune") { fx_set_wb_tune($0, mode, r, b) }
+    }
+
+    /// Monochrome tint, only meaningful on a black and white film simulation.
+    fileprivate func monoRange() throws -> (warm: [Int], green: [Int]) {
+        var a = 0, b = 0
+        try call("CapMonochromaticColor") { fx_cap_mono($0, &a, nil, &b, nil) }
+        var warm = [Int](repeating: 0, count: max(a, 0)), green = [Int](repeating: 0, count: max(b, 0))
+        try call("CapMonochromaticColor") { h in
+            warm.withUnsafeMutableBufferPointer { w in
+                green.withUnsafeMutableBufferPointer { g in fx_cap_mono(h, &a, w.baseAddress, &b, g.baseAddress) }
+            }
+        }
+        return (warm, green)
+    }
+    fileprivate func mono() throws -> (warm: Int, green: Int) {
+        var w = 0, g = 0
+        try call("GetMonochromaticColor") { fx_get_mono($0, &w, &g) }
+        return (w, g)
+    }
+    fileprivate func setMono(warm: Int, green: Int) throws {
+        try call("SetMonochromaticColor") { fx_set_mono($0, warm, green) }
+    }
+
     fileprivate func capProp3(_ code: Int, _ first: Int) throws -> [Int] {
         var count = 0
         try call("CapProp") { fx_cap_prop3($0, code, first, &count, nil) }
@@ -425,7 +465,7 @@ public final class XSDKCamera: @unchecked Sendable {
 /// One adjustable camera setting: how to ask what is allowed right now, read
 /// it, write it, and show it. The tether screen is built from this table.
 public struct XSDKControl: Identifiable, @unchecked Sendable {
-    public enum Group { case exposure, look, focus, view }
+    public enum Group { case exposure, look, focus, view, camera }
     public let id: String
     public let title: String
     public let group: Group
@@ -479,6 +519,23 @@ public struct XSDKControl: Identifiable, @unchecked Sendable {
         prop("livequality", "LIVE QUALITY", cap: 0x3329, set: 0x3323, get: 0x3324, group: .view, label: XSDKValues.liveQualityLabel),
         prop("livezoom", "LIVE ZOOM", cap: 0x332B, set: 0x3327, get: 0x3328, group: .view, label: XSDKValues.liveZoomLabel),
         prop("expreview", "EXPOSURE PREVIEW", cap: 0x4233, set: 0x4205, get: 0x4206, group: .view, label: XSDKValues.exposurePreviewLabel),
+        prop("afilluminator", "AF ILLUMINATOR", cap: 0x223A, set: 0x2223, get: 0x2224, group: .focus, label: XSDKValues.onOffLabel),
+        prop("preaf", "PRE-AF", cap: 0x2239, set: 0x2221, get: 0x2222, group: .focus, label: XSDKValues.onOffLabel),
+        prop("instantaf", "INSTANT AF", cap: 0x2238, set: 0x2219, get: 0x2220, group: .focus, label: XSDKValues.instantAFLabel),
+        prop("focuslimiter", "FOCUS LIMITER", cap: 0x2244, set: 0x226D, get: 0x226E, group: .focus, label: XSDKValues.focusLimiterLabel),
+        prop("mfassist", "MF ASSIST", cap: 0x223F, set: 0x2261, get: 0x2262, group: .focus, label: XSDKValues.mfAssistLabel),
+        prop("focuscheck", "FOCUS CHECK", cap: 0x2240, set: 0x2263, get: 0x2264, group: .focus, label: XSDKValues.onOffLabel),
+        prop("autopower", "AUTO POWER OFF", cap: 0x411A, set: 0x411B, get: 0x411C, group: .camera, label: XSDKValues.autoPowerOffLabel),
+        prop("level", "ELECTRONIC LEVEL", cap: 0x426E, set: 0x426F, get: 0x4270, group: .camera, label: XSDKValues.levelLabel),
+        XSDKControl(id: "wbred", title: "WB SHIFT R", group: .look, cap: { try $0.wbTuneRange().r }, read: { try $0.wbTune().r },
+                    write: { cam, v in try cam.setWBTune(r: v, b: try cam.wbTune().b) }, label: XSDKValues.signedLabel),
+        XSDKControl(id: "wbblue", title: "WB SHIFT B", group: .look, cap: { try $0.wbTuneRange().b }, read: { try $0.wbTune().b },
+                    write: { cam, v in try cam.setWBTune(r: try cam.wbTune().r, b: v) }, label: XSDKValues.signedLabel),
+        XSDKControl(id: "monowarm", title: "MONO WARM", group: .look, cap: { try $0.monoRange().warm }, read: { try $0.mono().warm },
+                    write: { cam, v in try cam.setMono(warm: v, green: try cam.mono().green) }, label: { XSDKValues.signedLabel($0 / 10) }),
+        XSDKControl(id: "monogreen", title: "MONO GREEN", group: .look, cap: { try $0.monoRange().green }, read: { try $0.mono().green },
+                    write: { cam, v in try cam.setMono(warm: try cam.mono().warm, green: v) }, label: { XSDKValues.signedLabel($0 / 10) }),
+        prop("colorspace", "COLOR SPACE", cap: 0x2184, set: 0x2127, get: 0x2128, label: XSDKValues.colorSpaceLabel),
         prop("delay", "SELF TIMER", cap: 0x3025, set: 0x3021, get: 0x3022, label: XSDKValues.captureDelayLabel),
         prop("imagesize", "IMAGE SIZE", cap: 0x2180, set: 0x2101, get: 0x2102, label: XSDKValues.imageSizeLabel),
         prop("rawcomp", "RAW COMPRESSION", cap: 0x218F, set: 0x2150, get: 0x2151, label: XSDKValues.rawCompressionLabel),

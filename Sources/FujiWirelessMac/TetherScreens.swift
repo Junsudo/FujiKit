@@ -60,6 +60,19 @@ extension XSDKControl {
         case "livezoom": return "Zoom"
         case "expreview": return "Exposure preview"
         case "delay": return "Self timer"
+        case "afilluminator": return "AF illuminator"
+        case "preaf": return "Pre-AF"
+        case "instantaf": return "Instant AF"
+        case "focuslimiter": return "Focus limiter"
+        case "mfassist": return "MF assist"
+        case "focuscheck": return "Focus check"
+        case "autopower": return "Auto power off"
+        case "level": return "Electronic level"
+        case "wbred": return "WB shift red"
+        case "wbblue": return "WB shift blue"
+        case "monowarm": return "Mono warm/cool"
+        case "monogreen": return "Mono red/green"
+        case "colorspace": return "Color space"
         case "imagesize": return "Image size"
         case "rawcomp": return "RAW compression"
         default: return title.capitalized
@@ -1246,6 +1259,7 @@ struct TetherInspector: View {
                             .controlSize(.mini)
                     }
                     .help("Dials and buttons on the camera stop working while this is on.")
+                    rows(available(.camera))
                     if let count = tether.shutterCount {
                         HStack {
                             Text("Shutter count").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
@@ -1340,7 +1354,8 @@ struct TetherInspector: View {
         TetherSection(title: title, content: content())
     }
 
-    private static let sliders: Set<String> = ["highlight", "shadow", "color", "sharpness", "clarity"]
+    private static let sliders: Set<String> = ["highlight", "shadow", "color", "sharpness", "clarity",
+                                               "wbred", "wbblue", "monowarm", "monogreen"]
 
     private func rows(_ list: [XSDKControl]) -> some View {
         VStack(spacing: 2) {

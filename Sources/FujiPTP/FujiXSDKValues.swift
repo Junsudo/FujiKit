@@ -131,6 +131,25 @@ public enum XSDKValues {
          6: "Card folder is full", 7: "Card is full", 9: "Card is not compatible"][v]
     }
 
+    public static func autoPowerOffLabel(_ v: Int) -> String {
+        [1: "5 min", 2: "2 min", 3: "Off", 4: "1 min", 5: "30 s", 6: "15 s"][v] ?? "\(v)"
+    }
+    public static func levelLabel(_ v: Int) -> String { [1: "Off", 2: "2D", 3: "3D"][v] ?? "\(v)" }
+    public static func colorSpaceLabel(_ v: Int) -> String { [1: "sRGB", 2: "Adobe RGB"][v] ?? "\(v)" }
+    public static func focusLimiterLabel(_ v: Int) -> String { v == 1 ? "Off" : (2...4).contains(v) ? "Range \(v - 1)" : "\(v)" }
+    public static func instantAFLabel(_ v: Int) -> String { [1: "AF-S", 2: "AF-C"][v] ?? "\(v)" }
+    public static func signedLabel(_ v: Int) -> String { v > 0 ? "+\(v)" : "\(v)" }
+    public static func mfAssistLabel(_ v: Int) -> String {
+        let peak = [4: "White low", 5: "White high", 6: "Red low", 7: "Red high",
+                    8: "Blue low", 9: "Blue high", 10: "Yellow low", 11: "Yellow high"]
+        if v >= 0x1000 {
+            if v == 0x1000 { return "Focus meter" }
+            return peak[v - 0x1000].map { "Meter + peak \($0.lowercased())" } ?? "Focus map"
+        }
+        if let p = peak[v] { return "Peaking \(p.lowercased())" }
+        return [1: "Standard", 2: "Split image B&W", 3: "Split image color", 12: "Microprism"][v] ?? "\(v)"
+    }
+
     public static func qualityLabel(_ v: Int) -> String {
         let names = [1: "RAW", 2: "FINE", 3: "NORMAL", 4: "RAW + FINE", 5: "RAW + NORMAL",
                      6: "SUPER FINE", 7: "RAW + SUPER FINE"]

@@ -126,6 +126,12 @@ long fx_set_date_time(void *handle, long year, long month, long day, long hour, 
 long fx_set_artist(void *handle, const char *text);
 long fx_set_copyright(void *handle, const char *first, const char *second);
 long fx_set_filename_prefix(void *handle, long which, const char *text);
+long fx_cap_wb_tune(void *handle, long mode, long *rMin, long *bMin, long *rMax, long *bMax);
+long fx_get_wb_tune(void *handle, long mode, long *r, long *b);
+long fx_set_wb_tune(void *handle, long mode, long r, long b);
+long fx_cap_mono(void *handle, long *warmCoolCount, long *warmCool, long *redGreenCount, long *redGreen);
+long fx_get_mono(void *handle, long *warmCool, long *redGreen);
+long fx_set_mono(void *handle, long warmCool, long redGreen);
 long fx_set_prop0(void *handle, long apiCode);
 long fx_set_prop1(void *handle, long apiCode, long p1);
 long fx_get_prop1(void *handle, long apiCode, long *p1);
