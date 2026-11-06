@@ -110,6 +110,7 @@ final class TetherSession: ObservableObject {
     @Published private(set) var shutterCount: Int?
     @Published private(set) var cardProblem: String?
     @Published private(set) var focusPosition: Int?
+    @Published private(set) var focusScale: XSDKCamera.FocusScale?
     @Published private(set) var focusRange: (infinity: Int, near: Int, step: Int)?
     @Published var artist: String { didSet { UserDefaults.standard.set(artist, forKey: "tether.artist") } }
     @Published var copyright: String { didSet { UserDefaults.standard.set(copyright, forKey: "tether.copyright") } }
@@ -495,6 +496,7 @@ final class TetherSession: ObservableObject {
         var liveViewOff = false
         var focusArea: (h: Int, v: Int)?
         var focusPosition: Int?
+        var focusScale: XSDKCamera.FocusScale?
         var faces: [XSDKCamera.Face]?
     }
 
@@ -587,6 +589,7 @@ final class TetherSession: ObservableObject {
         }
         s.buffered = try? cam.bufferedFrames()
         s.focusPosition = try? cam.focusPosition()
+        s.focusScale = cam.focusScale()
         if (try? cam.getProp(0x2202)) == 1 { s.focusRange = cam.focusRange() }
         s.faces = cam.faces()
         if look { s.focusArea = cam.focusArea() }
@@ -624,6 +627,7 @@ final class TetherSession: ObservableObject {
         }
         if let a = s.focusArea, !isFocusing { afBox = a }
         if let p = s.focusPosition { focusPosition = p }
+        if let f = s.focusScale { focusScale = f }
         if let f = s.faces { faces = f }
         adaptLiveView()
         if s.liveViewOff { show("Liveview restarted", .info) }
@@ -786,8 +790,11 @@ final class TetherSession: ObservableObject {
                 try cam.setFocusPosition(target)
             }
             if let failure { await self?.show("Focus: \(failure)", .warn) }
+            if let scale = cam.focusScale() { await self?.setFocusScale(scale) }
         }
     }
+
+    private func setFocusScale(_ scale: XSDKCamera.FocusScale) { focusScale = scale }
 
     func stepZoom(_ delta: Int) {
         if let zoom = XSDKControl.all.first(where: { $0.id == "livezoom" }) { step(zoom, by: delta) }
@@ -921,6 +928,7 @@ extension TetherSession {
         s.shutterCount = 18342
         s.focusRange = (0, 4000, 4)
         s.focusPosition = 1500
+        s.focusScale = XSDKCamera.FocusScale(current: 0.46, near: 0.40, far: 0.55)
         s.faces = [XSDKCamera.Face(x: 0.40, y: 0.42, width: 0.07, height: 0.11, isEye: false, isSelected: true)]
         s.afState = .locked
         let fixed: [String: (Int, [Int])] = [

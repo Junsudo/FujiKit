@@ -138,6 +138,7 @@ long fx_get_focus_cap(void *h, FXFocusPosCap *c) {
     c->lStructVer = 0x00010000L;
     return p_cap(h, 0x2259L, 2L, &size, c);
 }
+long fx_get_focus_indicator(void *h, long out[6]) { return p_get(h, 0x226BL, 1L, out); }
 long fx_get_focus_area(void *h, long direction, long out[3]) { return p_get(h, 0x2206L, 2L, direction, out); }
 long fx_get_face_frames(void *h, long *n, FXFaceFrame *f) { return p_get(h, 0x2166L, 2L, n, f); }
 long fx_get_shutter_count(void *h, long *a, long *b, long *c) { return p_get(h, 0x4113L, 3L, a, b, c); }

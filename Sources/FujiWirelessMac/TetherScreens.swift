@@ -709,25 +709,29 @@ private struct FaceMark: View {
 private struct TetherFocusPill: View {
     @ObservedObject var tether: TetherSession
 
-    private var fraction: Double {
-        guard let at = tether.focusPosition, let r = tether.focusRange, r.near != r.infinity else { return 0 }
-        return min(1, max(0, Double(at - r.near) / Double(r.infinity - r.near)))
-    }
-
     var body: some View {
         HStack(spacing: 2) {
             IconButton(symbol: "chevron.left.2", help: "Nearer, large step") { tether.nudgeFocus(steps: 20) }
             IconButton(symbol: "chevron.left", help: "Nearer (⌘[)") { tether.nudgeFocus(steps: 2) }
+            Text("MOD").font(.system(size: 9, weight: .semibold)).foregroundStyle(TetherTheme.text3)
             GeometryReader { geo in
+                let w = geo.size.width
                 ZStack(alignment: .leading) {
                     Capsule().fill(TetherTheme.control).frame(height: 3)
-                    Circle().fill(TetherTheme.accent).frame(width: 9, height: 9)
-                        .offset(x: fraction * (geo.size.width - 9))
+                    if let scale = tether.focusScale {
+                        // What is sharp, then where focus sits.
+                        Capsule().fill(TetherTheme.accent.opacity(0.4))
+                            .frame(width: max(4, (scale.far - scale.near) * w), height: 7)
+                            .offset(x: scale.near * w)
+                        Circle().fill(TetherTheme.accent).frame(width: 9, height: 9)
+                            .offset(x: scale.current * (w - 9))
+                    }
                 }
                 .frame(maxHeight: .infinity)
             }
-            .frame(width: 130)
-            .padding(.horizontal, 6)
+            .frame(width: 170)
+            .padding(.horizontal, 4)
+            Text("∞").font(.system(size: 12, weight: .semibold)).foregroundStyle(TetherTheme.text3)
             IconButton(symbol: "chevron.right", help: "Farther (⌘])") { tether.nudgeFocus(steps: -2) }
             IconButton(symbol: "chevron.right.2", help: "Farther, large step") { tether.nudgeFocus(steps: -20) }
         }

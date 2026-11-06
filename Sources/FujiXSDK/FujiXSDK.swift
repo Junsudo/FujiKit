@@ -390,6 +390,21 @@ public final class XSDKCamera: @unchecked Sendable {
               cap.lPlsINF != cap.lPlsMOD else { return nil }     // all zero outside manual focus
         return (cap.lPlsINF, cap.lPlsMOD, max(1, cap.lMinStep))
     }
+    /// Where focus sits and what is sharp, on a scale from the nearest focus
+    /// (0) to infinity (1). The SDK gives no distance in metres for this.
+    public struct FocusScale: Equatable, Sendable {
+        public let current, near, far: Double
+        public init(current: Double, near: Double, far: Double) {
+            self.current = current; self.near = near; self.far = far
+        }
+    }
+    public func focusScale() -> FocusScale? {
+        var out = [Int](repeating: 0, count: 6)
+        guard (try? call("GetFocusLimiterIndicator") { h in out.withUnsafeMutableBufferPointer { fx_get_focus_indicator(h, $0.baseAddress) } }) != nil else { return nil }
+        guard (0...1024).contains(out[0]) else { return nil }
+        return FocusScale(current: Double(out[0]) / 1024, near: Double(out[1]) / 1024, far: Double(out[2]) / 1024)
+    }
+
     public func focusPosition() throws -> Int { try getProp(0x2208) }
     public func setFocusPosition(_ v: Int) throws { try setProp(0x2207, v) }
 

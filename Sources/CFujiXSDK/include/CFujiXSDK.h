@@ -121,6 +121,8 @@ long fx_cap_prop3(void *handle, long apiCode, long first, long *num, long *list)
 long fx_set_prop2(void *handle, long apiCode, long first, long value);
 long fx_get_prop2(void *handle, long apiCode, long first, long *value);
 long fx_get_focus_cap(void *handle, FXFocusPosCap *cap);
+/// SDK_FOCUS_LIMITER_INDICATOR: current, DOF near, DOF far, A, B, status.
+long fx_get_focus_indicator(void *handle, long out[6]);
 long fx_get_focus_area(void *handle, long direction, long out[3]);
 long fx_get_face_frames(void *handle, long *num, FXFaceFrame *frames);
 long fx_get_shutter_count(void *handle, long *front, long *total, long *exchange);
