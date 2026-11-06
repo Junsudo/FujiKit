@@ -27,14 +27,17 @@ final class TetherHotspot: ObservableObject {
     @Published private(set) var name: String?
     @Published private(set) var ip: String?
     @Published private(set) var cameraIP: String?
+    /// Counts leases, so a camera rejoining with the same address still shows.
+    @Published private(set) var joinEvents = 0
     /// True for this Mac's own network, false when it is on an iPhone's.
     @Published private(set) var isOwn = false
     @Published private(set) var isOpen = false
     let password: String
 
     private var triedAutomatically = false
+    private var retried = false
     private var dhcp: DHCPServer?
-    private let isDemo: Bool
+    let isDemo: Bool
 
     private static let networkName = "GFX Tether"
     private static let gateway = "192.168.77.1"
@@ -70,6 +73,10 @@ final class TetherHotspot: ObservableObject {
             refresh()
             if status == .off, !triedAutomatically {
                 triedAutomatically = true
+                start()
+            }
+            if case .failed = status, !retried {
+                retried = true
                 start()
             }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -124,7 +131,10 @@ final class TetherHotspot: ObservableObject {
             }
             do {
                 dhcp = try DHCPServer(gateway: Self.gateway) { [weak self] client in
-                    Task { @MainActor in self?.cameraIP = client }
+                    Task { @MainActor in
+                        self?.cameraIP = client
+                        self?.joinEvents += 1
+                    }
                 }
             } catch {
                 Self.stopAccessPoint()

@@ -38,11 +38,13 @@ struct TetherSetupCard: View {
             }
         }
         .task { await hotspot.watch() }
-        // The camera has an address, so it is on the network: nothing is left
-        // for the user to press.
-        .onChange(of: hotspot.cameraIP) { address in
-            if address != nil { tether.connect() }
+        // Any network that is up gets searched, and a camera taking an address
+        // overrides an earlier Disconnect: nothing is left for the user to press.
+        .onChange(of: hotspot.status) { status in
+            if status == .ready { tether.searchInBackground() }
         }
+        .onChange(of: hotspot.joinEvents) { _ in tether.cameraJoined() }
+        .onAppear { if hotspot.status == .ready { tether.searchInBackground() } }
     }
 
     private var passwordNote: String {
@@ -50,11 +52,10 @@ struct TetherSetupCard: View {
         return hotspot.isOwn ? ", with the password above" : ", with the hotspot password"
     }
 
-    /// An iPhone hotspot hides who joined, so there the user says when. On
-    /// the Mac's own network the button only returns after a cancelled or
-    /// failed connection.
+    /// The app connects by itself; the button only returns after the user
+    /// stopped it.
     @ViewBuilder private var connectRow: some View {
-        if hotspot.isOwn, hotspot.cameraIP == nil {
+        if !tether.userStopped {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text("Connects by itself when the camera joins")

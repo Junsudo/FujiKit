@@ -124,7 +124,18 @@ final class TetherSession: ObservableObject {
         didSet { UserDefaults.standard.set(cameraIP, forKey: "tether.ip") }
     }
     @Published private(set) var saveFolder: URL
-    @Published var lockCamera = false { didSet { if lockCamera != oldValue { applyPriority() } } }
+    /// PC priority, so a dial on the body cannot veto what is set here. The
+    /// user turns it off, not on.
+    @Published var lockCamera: Bool {
+        didSet {
+            UserDefaults.standard.set(lockCamera, forKey: "tether.lockCamera")
+            if lockCamera != oldValue { applyPriority() }
+        }
+    }
+    /// The user pressed Disconnect or Cancel: stop reconnecting until they ask
+    /// or the camera rejoins.
+    @Published private(set) var userStopped = false
+    private var slowSeconds = 0
 
     let hotspot: TetherHotspot
     private var camera: XSDKCamera?
@@ -174,6 +185,7 @@ final class TetherSession: ObservableObject {
         self.hotspot = hotspot ?? TetherHotspot()
         let d = UserDefaults.standard
         cameraIP = d.string(forKey: "tether.ip") ?? ""
+        lockCamera = d.object(forKey: "tether.lockCamera") as? Bool ?? true
         artist = d.string(forKey: "tether.artist") ?? ""
         copyright = d.string(forKey: "tether.copyright") ?? ""
         filenamePrefix = d.string(forKey: "tether.prefix") ?? ""
@@ -204,14 +216,28 @@ final class TetherSession: ObservableObject {
     // MARK: Connecting
 
     func connect() {
-        guard searchTask == nil, camera == nil else { return }
+        guard camera == nil else { return }
+        userStopped = false
+        searchTask?.cancel()
+        searchTask = nil
         phase = .searching(attempt: 1)
-        startSearch(reconnecting: false)
+        startSearch(reconnecting: false, quiet: false)
     }
 
-    private func startSearch(reconnecting: Bool) {
-        let ip = cameraIP.trimmingCharacters(in: .whitespaces)
-        let interface: FujiXSDK.Interface = ip.isEmpty ? .wifiLocal : .wifiIP(ip)
+    /// Looks for the camera behind the instructions, which stay on screen.
+    /// This is what makes Connect unnecessary on any network.
+    func searchInBackground() {
+        guard searchTask == nil, camera == nil, !userStopped, !hotspot.isDemo else { return }
+        startSearch(reconnecting: false, quiet: true)
+    }
+
+    /// The camera took an address from the Mac: it is here, whatever came before.
+    func cameraJoined() {
+        userStopped = false
+        searchInBackground()
+    }
+
+    private func startSearch(reconnecting: Bool, quiet: Bool) {
         searchTask = Task {
             defer { self.searchTask = nil }
             let loaded = await Task.detached { () -> String? in
@@ -224,14 +250,20 @@ final class TetherSession: ObservableObject {
             }
             var attempt = 1
             while !Task.isCancelled {
-                if reconnecting { self.reconnectAttempt = attempt } else { self.phase = .searching(attempt: attempt) }
+                if reconnecting {
+                    self.reconnectAttempt = attempt
+                } else if !quiet {
+                    self.phase = .searching(attempt: attempt)
+                }
+                // The typed address, then the camera's lease, take turns with
+                // the local search: whichever the SDK answers to wins.
+                let typed = self.cameraIP.trimmingCharacters(in: .whitespaces)
+                let known = typed.isEmpty ? (self.hotspot.cameraIP ?? "") : typed
+                let interface: FujiXSDK.Interface = !known.isEmpty && attempt % 2 == 0 ? .wifiIP(known) : .wifiLocal
                 let found = await Task.detached { () -> Result<Int, Error> in
                     do { return .success(try FujiXSDK.detect(interface)) } catch { return .failure(error) }
                 }.value
                 switch found {
-                case .failure(let e) where !reconnecting:
-                    self.phase = .failed(e.localizedDescription)
-                    return
                 case .success(let n) where n > 0:
                     if await self.open() { return }
                 default:
@@ -240,17 +272,29 @@ final class TetherSession: ObservableObject {
                 attempt += 1
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
-            if !reconnecting { self.phase = .idle }
+            if !reconnecting, !quiet { self.phase = .idle }
         }
     }
 
     func cancelSearch() {
+        userStopped = true
         searchTask?.cancel()
         if reconnectAttempt != nil { disconnect() }
     }
 
-    /// Opens the session. The card setting is only read here: it changes
-    /// when the user picks a destination, never as a side effect of connecting.
+    /// Everything the camera should already be set to when shooting starts.
+    private func sendCameraSetup(_ cam: XSDKCamera, media: Int?) {
+        let record = saveTarget == .mac ? 4 : 1
+        let artist = artist, copyright = copyright, prefix = filenamePrefix
+        Task.detached {
+            if media != record { try? cam.setMediaRecord(record) }
+            try? cam.setClock(to: Date())
+            if !artist.isEmpty { try? cam.setArtist(artist) }
+            if !copyright.isEmpty { try? cam.setCopyright(copyright) }
+            if prefix.count == 4 { try? cam.setFilenamePrefix(prefix) }
+        }
+    }
+
     private func open() async -> Bool {
         let cam = XSDKCamera()
         let priority = lockCamera ? 2 : 1
@@ -272,8 +316,9 @@ final class TetherSession: ObservableObject {
             if reconnectAttempt == nil {
                 phase = .connected(info.product)
                 let saved = UserDefaults.standard.string(forKey: "tether.target").flatMap(TetherSaveTarget.init(rawValue:))
-                saveTarget = saved == .card ? .card : (media == 4 ? .mac : .macAndCard)
+                saveTarget = saved ?? (media == 4 ? .mac : .macAndCard)
                 shared.previewOnly = saveTarget == .card
+                sendCameraSetup(cam, media: media)
             } else {
                 reconnectAttempt = nil
                 show("Reconnected", .ok)
@@ -290,6 +335,7 @@ final class TetherSession: ObservableObject {
     }
 
     func disconnect() {
+        userStopped = true
         shared.running = false
         searchTask?.cancel()
         reconnectAttempt = nil
@@ -353,7 +399,7 @@ final class TetherSession: ObservableObject {
         isShooting = false
         fps = 0
         reconnectAttempt = 1
-        startSearch(reconnecting: true)
+        startSearch(reconnecting: true, quiet: false)
     }
 
     /// The camera's own value is kept on disk, and only the first time: after
@@ -556,10 +602,16 @@ final class TetherSession: ObservableObject {
         if let c = s.shutterCount { shutterCount = c }
         if let m = s.mediaStatus {
             cardProblem = XSDKValues.mediaProblem(m)
+            // Pictures must land somewhere: without a usable card, on the Mac.
+            if cardProblem != nil, m != 8, saveTarget != .mac {
+                choose(.mac)
+                show("\(cardProblem ?? "Card problem"): saving to the Mac", .warn)
+            }
         }
         if let a = s.focusArea, !isFocusing { afBox = a }
         if let p = s.focusPosition { focusPosition = p }
         if let f = s.faces { faces = f }
+        adaptLiveView()
         if s.liveViewOff { show("Liveview restarted", .info) }
     }
 
@@ -663,10 +715,33 @@ final class TetherSession: ObservableObject {
                 show("\(control.title): \(error)", .warn)
             } else {
                 if let now = result.0 { controls[control.id]?.value = now }
+                if result.0 != wanted, !lockCamera {
+                    // The body kept its value: take priority and send it again.
+                    lockCamera = true
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    pending[control.id] = wanted
+                    continue
+                }
                 if result.0 != wanted {
                     show("\(control.title): the camera kept \(result.0.map(control.label) ?? "its value"). Check its dial.", .warn)
                 }
             }
+        }
+    }
+
+    /// A slow link is answered with a smaller stream: quality first, then size.
+    private func adaptLiveView() {
+        guard transfer == nil, fps > 0 else { return }
+        slowSeconds = fps < 8 ? slowSeconds + 1 : 0
+        guard slowSeconds >= 6 else { return }
+        slowSeconds = 0
+        for id in ["livequality", "livesize"] {
+            guard let control = XSDKControl.all.first(where: { $0.id == id }),
+                  let state = controls[id], let value = state.value,
+                  let i = state.options.firstIndex(of: value), i + 1 < state.options.count else { continue }
+            set(control, to: state.options[i + 1])
+            show("Slow connection: liveview \(control.displayName.lowercased()) lowered", .info)
+            return
         }
     }
 
