@@ -279,7 +279,6 @@ private struct SearchPulse: View {
 
 struct TetherConnectView: View {
     @ObservedObject var tether: TetherSession
-    @State private var showAdvanced = false
 
     private var attempt: Int? {
         if case .searching(let n) = tether.phase { return n }
@@ -303,7 +302,7 @@ struct TetherConnectView: View {
     }
 
     private var setup: some View {
-        TetherSetupCard(tether: tether, hotspot: tether.hotspot, ipField: AnyView(ipField))
+        TetherSetupCard(tether: tether, hotspot: tether.hotspot)
     }
 
     private var searching: some View {
@@ -317,11 +316,10 @@ struct TetherConnectView: View {
             if let attempt, attempt >= 3 {
                 VStack(alignment: .leading, spacing: 10) {
                     hint(TetherTheme.bad, "Blinking red", "It can't find the network. Recheck the name and password. On an iPhone, keep the hotspot screen open.")
-                    hint(TetherTheme.accent, "Blinking orange", "It's waiting. Enter its IP address from the camera's network information screen.")
+                    hint(TetherTheme.accent, "Blinking orange", "It is ready. The app is still trying to reach it.")
                 }
                 .padding(12)
                 .background(RoundedRectangle(cornerRadius: 10).fill(TetherTheme.raised.opacity(0.55)))
-                ipRow
             }
             Button("Cancel") { tether.cancelSearch() }
                 .buttonStyle(.plain)
@@ -342,34 +340,6 @@ struct TetherConnectView: View {
             }
             Spacer(minLength: 0)
         }
-    }
-
-    private var ipField: some View {
-        VStack(spacing: 8) {
-            Button {
-                showAdvanced.toggle()
-            } label: {
-                HStack(spacing: 4) {
-                    Text("Connect by IP address")
-                    Image(systemName: showAdvanced ? "chevron.up" : "chevron.down").font(.system(size: 8, weight: .bold))
-                }
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(TetherTheme.text3)
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.plain)
-            if showAdvanced || !tether.cameraIP.isEmpty { ipRow }
-        }
-    }
-
-    private var ipRow: some View {
-        TextField("192.168.x.x", text: $tether.cameraIP)
-            .textFieldStyle(.plain)
-            .font(.system(size: 13, design: .monospaced))
-            .foregroundStyle(TetherTheme.text)
-            .padding(.horizontal, 10).frame(height: 30)
-            .background(RoundedRectangle(cornerRadius: 7).fill(TetherTheme.raised))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(TetherTheme.line))
     }
 }
 

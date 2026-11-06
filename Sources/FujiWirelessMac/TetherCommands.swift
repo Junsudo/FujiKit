@@ -29,6 +29,7 @@ struct TetherCommands: Commands {
                 .keyboardShortcut("d", modifiers: [.command, .shift])
                 .disabled(!isConnected)
             Divider()
+            Button("Turn Off Network") { tether.hotspot.stop() }
             Button("Open Save Folder") { NSWorkspace.shared.open(tether.saveFolder) }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
             Button("Change Save Folder…") { tether.chooseFolder() }

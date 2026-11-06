@@ -32,10 +32,14 @@ final class TetherHotspot: ObservableObject {
     /// True for this Mac's own network, false when it is on an iPhone's.
     @Published private(set) var isOwn = false
     @Published private(set) var isOpen = false
-    let password: String
+    /// Typed on the camera's dial keypad, so short and plain beats random.
+    let password = "gfx100rf"
 
     private var triedAutomatically = false
     private var retried = false
+    private var prefers5GHz = true
+    private var on5GHz = false
+    private var readySince: Date?
     private var dhcp: DHCPServer?
     let isDemo: Bool
 
@@ -44,14 +48,6 @@ final class TetherHotspot: ObservableObject {
 
     init(demo: (Status, String?, String?)? = nil) {
         isDemo = demo != nil
-        let d = UserDefaults.standard
-        if let saved = d.string(forKey: "tether.apPassword") {
-            password = saved
-        } else {
-            let letters = Array("abcdefghjkmnpqrstuvwxyz23456789")
-            password = String((0..<12).map { _ in letters.randomElement()! })
-            d.set(password, forKey: "tether.apPassword")
-        }
         if let demo {
             (status, name, ip) = demo
             isOwn = true
@@ -77,6 +73,15 @@ final class TetherHotspot: ObservableObject {
             }
             if case .failed = status, !retried {
                 retried = true
+                start()
+            }
+            // A camera that never turned up may simply not reach 5 GHz.
+            if status == .ready, isOwn, on5GHz, cameraIP == nil, let since = readySince,
+               Date().timeIntervalSince(since) > 90 {
+                prefers5GHz = false
+                shutDown()
+                isOwn = false
+                status = .off
                 start()
             }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -113,12 +118,13 @@ final class TetherHotspot: ObservableObject {
                     return
                 }
             }
-            switch await Self.startAccessPoint(named: Self.networkName, password: password) {
+            switch await Self.startAccessPoint(named: Self.networkName, password: password, prefer5GHz: prefers5GHz) {
             case .failure(let failure):
                 status = .failed(failure.message)
                 return
-            case .success(let open):
-                isOpen = open
+            case .success(let started):
+                isOpen = started.open
+                on5GHz = started.on5GHz
             }
             Self.request("on")
             for _ in 0..<20 where !Self.hasGateway {
@@ -144,6 +150,7 @@ final class TetherHotspot: ObservableObject {
             name = Self.networkName
             ip = Self.gateway
             isOwn = true
+            readySince = Date()
             status = .ready
         }
     }
@@ -176,35 +183,39 @@ final class TetherHotspot: ObservableObject {
         var errorDescription: String? { message }
     }
 
-    /// True when the network came up without a password.
-    private nonisolated static func startAccessPoint(named name: String, password: String) async -> Result<Bool, HostAPFailure> {
-        await Task.detached { () -> Result<Bool, HostAPFailure> in
+    /// 5 GHz first, for transfer speed, then 2.4 GHz, which every camera sees.
+    private nonisolated static func startAccessPoint(named name: String, password: String, prefer5GHz: Bool) async -> Result<(open: Bool, on5GHz: Bool), HostAPFailure> {
+        await Task.detached { () -> Result<(open: Bool, on5GHz: Bool), HostAPFailure> in
             guard let wifi = CWWiFiClient.shared().interface() else { return .failure(HostAPFailure(message: "This Mac has no Wi-Fi interface.")) }
             let selector = NSSelectorFromString("startHostAPModeWithSSID:securityType:channel:password:error:")
             guard wifi.responds(to: selector) else { return .failure(HostAPFailure(message: "This version of macOS has no host AP mode.")) }
             typealias Start = @convention(c) (AnyObject, Selector, NSData, UInt, CWChannel?, NSString,
                                               AutoreleasingUnsafeMutablePointer<NSError?>?) -> Bool
             let start = unsafeBitCast(wifi.method(for: selector), to: Start.self)
-            // 2.4 GHz channel 6 at 20 MHz: every camera can see it.
-            let channel = wifi.supportedWLANChannels()?.first {
-                $0.channelNumber == 6 && $0.channelBand == .band2GHz && $0.channelWidth == .width20MHz
+            let channels = wifi.supportedWLANChannels() ?? []
+            func channel(_ number: Int, _ band: CWChannelBand) -> CWChannel? {
+                channels.filter { $0.channelNumber == number && $0.channelBand == band }
+                    .max { $0.channelWidth.rawValue < $1.channelWidth.rawValue }
             }
+            let order = (prefer5GHz ? [channel(36, .band5GHz)] : []) + [channel(6, .band2GHz)]
             // The security argument is an undocumented enum. Measured against
             // airportd: 3 and 4 are refused as an invalid type, 2 is an open
             // network. Higher values are tried first for one with a password,
             // and what actually came up is read back rather than assumed.
             let defaults = UserDefaults.standard
-            let known = defaults.object(forKey: "tether.apSecurityMode") as? Int
             var last = "macOS refused host AP mode."
-            for security in (known.map { [$0] } ?? []) + Array(5...13) + [2] {
-                var error: NSError?
-                if start(wifi, selector, Data(name.utf8) as NSData, UInt(security), channel, password as NSString, &error) {
-                    defaults.set(security, forKey: "tether.apSecurityMode")
-                    return .success(wifi.security() == .none)
+            for candidate in order.compactMap({ $0 }) {
+                let known = defaults.object(forKey: "tether.apSecurityMode") as? Int
+                for security in (known.map { [$0] } ?? []) + Array(5...13) + [2] {
+                    var error: NSError?
+                    if start(wifi, selector, Data(name.utf8) as NSData, UInt(security), candidate, password as NSString, &error) {
+                        defaults.set(security, forKey: "tether.apSecurityMode")
+                        return .success((wifi.security() == .none, candidate.channelBand == .band5GHz))
+                    }
+                    NSLog("host AP ch%d security %d refused: %@", candidate.channelNumber, security, error?.localizedDescription ?? "no error")
+                    last = error?.localizedDescription ?? last
+                    guard error?.domain == NSPOSIXErrorDomain, error?.code == Int(EINVAL) else { break }
                 }
-                NSLog("host AP security %d refused: %@", security, error?.localizedDescription ?? "no error")
-                last = error?.localizedDescription ?? last
-                guard error?.domain == NSPOSIXErrorDomain, error?.code == Int(EINVAL) else { break }
             }
             return .failure(HostAPFailure(message: last))
         }.value

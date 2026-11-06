@@ -120,9 +120,6 @@ final class TetherSession: ObservableObject {
     @Published var autoReview: Bool {
         didSet { UserDefaults.standard.set(autoReview, forKey: "tether.autoReview") }
     }
-    @Published var cameraIP: String {
-        didSet { UserDefaults.standard.set(cameraIP, forKey: "tether.ip") }
-    }
     @Published private(set) var saveFolder: URL
     /// PC priority, so a dial on the body cannot veto what is set here. The
     /// user turns it off, not on.
@@ -184,7 +181,6 @@ final class TetherSession: ObservableObject {
     init(hotspot: TetherHotspot? = nil) {
         self.hotspot = hotspot ?? TetherHotspot()
         let d = UserDefaults.standard
-        cameraIP = d.string(forKey: "tether.ip") ?? ""
         lockCamera = d.object(forKey: "tether.lockCamera") as? Bool ?? true
         artist = d.string(forKey: "tether.artist") ?? ""
         copyright = d.string(forKey: "tether.copyright") ?? ""
@@ -255,10 +251,9 @@ final class TetherSession: ObservableObject {
                 } else if !quiet {
                     self.phase = .searching(attempt: attempt)
                 }
-                // The typed address, then the camera's lease, take turns with
-                // the local search: whichever the SDK answers to wins.
-                let typed = self.cameraIP.trimmingCharacters(in: .whitespaces)
-                let known = typed.isEmpty ? (self.hotspot.cameraIP ?? "") : typed
+                // The camera's lease takes turns with the local search:
+                // whichever the SDK answers to wins.
+                let known = self.hotspot.cameraIP ?? ""
                 let interface: FujiXSDK.Interface = !known.isEmpty && attempt % 2 == 0 ? .wifiIP(known) : .wifiLocal
                 let found = await Task.detached { () -> Result<Int, Error> in
                     do { return .success(try FujiXSDK.detect(interface)) } catch { return .failure(error) }
