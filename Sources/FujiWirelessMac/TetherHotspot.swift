@@ -52,7 +52,6 @@ final class TetherHotspot: ObservableObject {
         if let demo {
             (status, name, ip) = demo
             isOwn = true
-            cameraIP = demo.0 == .ready ? "192.168.77.23" : nil
         } else {
             NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                    object: nil, queue: .main) { [weak self] _ in
@@ -60,6 +59,8 @@ final class TetherHotspot: ObservableObject {
             }
         }
     }
+
+    func demoCameraJoined(_ address: String) { cameraIP = address }
 
     /// Turns the access point on the first time nothing is up, and keeps the
     /// card honest for as long as it is on screen.

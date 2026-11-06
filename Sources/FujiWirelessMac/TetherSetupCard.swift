@@ -15,18 +15,20 @@ struct TetherSetupCard: View {
                 .font(.system(size: 24, weight: .semibold)).foregroundStyle(TetherTheme.text)
             panel
             if hotspot.status == .ready {
-                VStack(alignment: .leading, spacing: 0) {
-                    step(1, "Join \u{201C}\(network)\u{201D}", hotspot.isOpen ? "Camera: Network Setting ▸ Access Point Setting" : "Camera: Network Setting ▸ Access Point Setting, with the password above")
-                    Rectangle().fill(TetherTheme.line).frame(height: 1).padding(.leading, 36)
-                    step(2, "Turn on tethering", "Camera: Connection Mode ▸ Wireless Tether Shooting Fixed")
-                    Rectangle().fill(TetherTheme.line).frame(height: 1).padding(.leading, 36)
-                    step(3, "Connect when the lamp blinks orange", "Blinking red means it has not joined the network")
+                VStack(alignment: .leading, spacing: 8) {
+                    TetherTheme.caption("On the camera")
+                    VStack(alignment: .leading, spacing: 0) {
+                        step(1, "Join \u{201C}\(network)\u{201D}",
+                             "NETWORK SETTING ▸ ACCESS POINT SETTING ▸ MANUAL SETUP ▸ SELECT FROM NETWORK LIST\(passwordNote)")
+                        Rectangle().fill(TetherTheme.line).frame(height: 1).padding(.leading, 36)
+                        step(2, "Set the IP address to automatic", "NETWORK SETTING ▸ IP ADDRESS SETTING ▸ AUTO")
+                        Rectangle().fill(TetherTheme.line).frame(height: 1).padding(.leading, 36)
+                        step(3, "Turn on tethering", "CONNECTION MODE ▸ WIRELESS TETHER SHOOTING FIXED")
+                    }
+                    .padding(.horizontal, 12)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(TetherTheme.raised.opacity(0.55)))
                 }
-                .padding(.horizontal, 12)
-                .background(RoundedRectangle(cornerRadius: 10).fill(TetherTheme.raised.opacity(0.55)))
-                Button("Connect") { tether.connect() }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .keyboardShortcut(.defaultAction)
+                connectRow
                 if case .failed(let why) = tether.phase {
                     Text(why).font(.system(size: 12)).foregroundStyle(TetherTheme.accent)
                         .textSelection(.enabled)
@@ -36,6 +38,34 @@ struct TetherSetupCard: View {
             }
         }
         .task { await hotspot.watch() }
+        // The camera has an address, so it is on the network: nothing is left
+        // for the user to press.
+        .onChange(of: hotspot.cameraIP) { address in
+            if address != nil { tether.connect() }
+        }
+    }
+
+    private var passwordNote: String {
+        if hotspot.isOpen { return "" }
+        return hotspot.isOwn ? ", with the password above" : ", with the hotspot password"
+    }
+
+    /// An iPhone hotspot hides who joined, so there the user says when. On
+    /// the Mac's own network the button only returns after a cancelled or
+    /// failed connection.
+    @ViewBuilder private var connectRow: some View {
+        if hotspot.isOwn, hotspot.cameraIP == nil {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Connects by itself when the camera joins")
+                    .font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
+            }
+            .frame(maxWidth: .infinity).frame(height: 40)
+        } else {
+            Button("Connect") { tether.connect() }
+                .buttonStyle(PrimaryButtonStyle())
+                .keyboardShortcut(.defaultAction)
+        }
     }
 
     @ViewBuilder private var panel: some View {

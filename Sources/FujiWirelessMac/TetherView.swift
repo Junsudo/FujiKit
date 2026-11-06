@@ -680,7 +680,7 @@ final class TetherSession: ObservableObject {
 /// States of the window that cannot be reached without a camera, so its look
 /// can be judged from a PNG. Only `TetherRender` builds these.
 enum TetherDemoScene: String, CaseIterable {
-    case connect, hotspotStarting, hotspotFailed, searching, shooting, review, transfer, reconnect
+    case connect, cameraJoined, hotspotStarting, hotspotFailed, searching, shooting, review, transfer, reconnect
 }
 
 extension TetherSession {
@@ -692,6 +692,9 @@ extension TetherSession {
         s.overlays = [.histogram]
         switch scene {
         case .connect, .hotspotStarting, .hotspotFailed: return s
+        case .cameraJoined:
+            s.hotspot.demoCameraJoined("192.168.77.23")
+            return s
         case .searching:
             s.phase = .searching(attempt: 4)
             return s
