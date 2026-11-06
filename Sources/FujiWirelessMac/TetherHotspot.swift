@@ -218,7 +218,7 @@ final class TetherHotspot: ObservableObject {
     private static let label = "com.fujikit.hotspot"
     private static let daemon = "/Library/LaunchDaemons/\(label).plist"
     private static let tool = "/Library/PrivilegedHelperTools/\(label).sh"
-    private static let version = "# fujikit hotspot helper 3"
+    private static let version = "# fujikit hotspot helper 4"
 
     private static var helperIsCurrent: Bool {
         FileManager.default.fileExists(atPath: daemon)
@@ -245,7 +245,7 @@ final class TetherHotspot: ObservableObject {
         #!/bin/sh
         \(version)
         C=/etc/bootpd.plist
-        J=/System/Library/LaunchDaemons/bootps.plist
+        D=/var/tmp/fujikit
         case "$(cat "$1" 2>/dev/null)" in
         on)
           /sbin/ifconfig en0 inet \(gateway) netmask 255.255.255.0 alias
@@ -253,14 +253,18 @@ final class TetherHotspot: ObservableObject {
           cat > "$C" <<'PLIST'
         \(dhcpConfig)
         PLIST
-          launchctl enable system/com.apple.bootpd
-          launchctl load -w "$J"
-          launchctl kickstart -k system/com.apple.bootpd
+          /bin/mkdir -p "$D"
+          { /bin/date; /sbin/ifconfig en0; /usr/sbin/netstat -rn -f inet; } > "$D/net.txt" 2>&1
+          /usr/bin/pkill -f "tcpdump.*fujikit" ; /usr/bin/pkill -x bootpd
+          /usr/sbin/tcpdump -i en0 -n -U -Z root -w "$D/en0.pcap" 'arp or icmp or port 67 or port 68 or port 51560 or port 51562' > "$D/tcpdump.log" 2>&1 &
+          /usr/libexec/bootpd -d -v > "$D/bootpd.log" 2>&1 &
           ;;
         off)
-          launchctl unload -w "$J"
+          /usr/bin/pkill -x bootpd
+          /usr/bin/pkill -f "tcpdump.*fujikit"
           [ -f "$C.fujikit" ] && mv "$C.fujikit" "$C"
           /sbin/ifconfig en0 inet \(gateway) -alias
+          /bin/chmod -R a+rX "$D"
           ;;
         esac
         """
@@ -292,6 +296,8 @@ final class TetherHotspot: ObservableObject {
             "ProgramArguments": ["/bin/sh", tool, requestFile.path],
             "WatchPaths": [requestFile.path],
             "ThrottleInterval": 1,
+            // tcpdump and bootpd outlive the script that starts them.
+            "AbandonProcessGroup": true,
         ] as [String: Any], format: .xml, options: 0)
     }
 
