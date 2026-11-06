@@ -42,6 +42,9 @@ final class TetherHotspot: ObservableObject {
 
     private static let networkName = "GFX Tether"
     private static let gateway = "192.168.77.1"
+    /// What the SDK binds to. It only considers en0, which host AP mode leaves
+    /// without an address, so en0 is given one that routes nowhere.
+    private static let sdkAddress = "192.168.78.1"
 
     init(demo: (Status, String?, String?)? = nil) {
         isDemo = demo != nil
@@ -146,7 +149,7 @@ final class TetherHotspot: ObservableObject {
                 status = .failed("The access point started but did not get its address.")
                 return
             }
-            beacon = DiscoveryBeacon(host: Self.gateway)
+            beacon = DiscoveryBeacon(host: Self.gateway, sdkHost: Self.sdkAddress)
             name = Self.networkName
             ip = Self.gateway
             isOwn = true
@@ -223,7 +226,7 @@ final class TetherHotspot: ObservableObject {
     private static let label = "com.fujikit.hotspot"
     private static let daemon = "/Library/LaunchDaemons/\(label).plist"
     private static let tool = "/Library/PrivilegedHelperTools/\(label).sh"
-    private static let version = "# fujikit hotspot helper 6"
+    private static let version = "# fujikit hotspot helper 7"
 
     private static var helperIsCurrent: Bool {
         FileManager.default.fileExists(atPath: daemon)
@@ -254,6 +257,7 @@ final class TetherHotspot: ObservableObject {
         case "$(cat "$1" 2>/dev/null)" in
         on)
           /sbin/ifconfig ap1 inet \(gateway) netmask 255.255.255.0 up
+          /sbin/ifconfig en0 inet \(sdkAddress) netmask 255.255.255.255 alias
           [ -f "$C.fujikit" ] || cp "$C" "$C.fujikit"
           cat > "$C" <<'PLIST'
         \(dhcpConfig)
@@ -269,6 +273,7 @@ final class TetherHotspot: ObservableObject {
           /usr/bin/pkill -f "tcpdump.*fujikit"
           [ -f "$C.fujikit" ] && mv "$C.fujikit" "$C"
           /sbin/ifconfig ap1 inet \(gateway) -alias
+          /sbin/ifconfig en0 inet \(sdkAddress) -alias
           /bin/chmod -R a+rX "$D"
           ;;
         esac
@@ -344,25 +349,31 @@ final class TetherHotspot: ObservableObject {
     }
 }
 
-/// Tells a waiting camera that tethering software is here. The SDK sends this
-/// itself but never on ap1, which it does not treat as a network; its listener
-/// on TCP 51560 takes the camera's call all the same, so only the broadcast
-/// has to be supplied.
+/// Stands in for the SDK on ap1. The SDK announces itself and listens only on
+/// en0, so the announcement is sent here, and a camera's call on TCP 51560 is
+/// carried across to the SDK's listener with the host in it corrected. Once the
+/// SDK accepts, it connects to the camera directly and this is out of the way.
 private final class DiscoveryBeacon: @unchecked Sendable {
     private let lock = NSLock()
     private var running = true
+    private let host: String
+    private let sdkHost: String
+    private var listener: Int32 = -1
 
-    init(host: String) {
-        let message = Array("DISCOVERY * HTTP/1.1\r\nHOST: \(host)\r\nMX: 5\r\nSERVICE: PCSS/1.0\r\n".utf8) + [0]
-        let parts = host.split(separator: ".").map(String.init)
-        let broadcast = (parts.prefix(3) + ["255"]).joined(separator: ".")
-        let thread = Thread { [self] in send(message, to: broadcast) }
-        thread.name = "fuji.tether.beacon"
-        thread.start()
+    init(host: String, sdkHost: String) {
+        self.host = host
+        self.sdkHost = sdkHost
+        let announce = Thread { [self] in announceLoop() }
+        announce.name = "fuji.tether.beacon"
+        announce.start()
+        let relay = Thread { [self] in relayLoop() }
+        relay.name = "fuji.tether.relay"
+        relay.start()
     }
 
     func stop() {
         lock.lock(); running = false; lock.unlock()
+        shutdown(listener, SHUT_RDWR)
     }
 
     private var isRunning: Bool {
@@ -370,7 +381,32 @@ private final class DiscoveryBeacon: @unchecked Sendable {
         return running
     }
 
-    private func send(_ message: [UInt8], to broadcast: String) {
+    private static func record(_ text: String) {
+        NSLog("discovery: %@", text)
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/FujiWireless/discovery.log")
+        let line = Data("\(Date()) \(text)\n".utf8)
+        if let file = try? FileHandle(forWritingTo: url) {
+            _ = try? file.seekToEnd()
+            try? file.write(contentsOf: line)
+            try? file.close()
+        } else {
+            try? line.write(to: url)
+        }
+    }
+
+    private static func address(_ text: String, _ port: UInt16) -> sockaddr_in {
+        var a = sockaddr_in()
+        a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        a.sin_family = sa_family_t(AF_INET)
+        a.sin_port = port.bigEndian
+        a.sin_addr.s_addr = inet_addr(text)
+        return a
+    }
+
+    private func announceLoop() {
+        let message = FujiDiscoveryMessage.beacon(host: host)
+        let parts = host.split(separator: ".").map(String.init)
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { return }
         defer { close(fd) }
@@ -378,19 +414,76 @@ private final class DiscoveryBeacon: @unchecked Sendable {
         setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, 4)
         var index = Int32(if_nametoindex("ap1"))
         setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, 4)
-        var to = sockaddr_in()
-        to.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        to.sin_family = sa_family_t(AF_INET)
-        to.sin_port = in_port_t(51562).bigEndian
-        to.sin_addr.s_addr = inet_addr(broadcast)
+        var to = Self.address((parts.prefix(3) + ["255"]).joined(separator: "."), 51562)
         while isRunning {
             let sent = withUnsafePointer(to: &to) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                     sendto(fd, message, message.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
-            if sent < 0 { NSLog("discovery beacon failed: %s", strerror(errno)) }
+            if sent < 0 { Self.record("beacon failed: \(String(cString: strerror(errno)))") }
             Thread.sleep(forTimeInterval: 2)
         }
+    }
+
+    private func relayLoop() {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return }
+        listener = fd
+        defer { close(fd) }
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, 4)
+        var here = Self.address(host, 51560)
+        let bound = withUnsafePointer(to: &here) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        guard bound == 0, listen(fd, 4) == 0 else {
+            Self.record("relay could not listen: \(String(cString: strerror(errno)))")
+            return
+        }
+        Self.record("relay listening on \(host):51560")
+        while isRunning {
+            let camera = accept(fd, nil, nil)
+            guard camera >= 0 else { continue }
+            let target = sdkHost, from = host
+            Thread.detachNewThread { Self.carry(camera, from: from, to: target) }
+        }
+    }
+
+    private static func carry(_ camera: Int32, from: String, to target: String) {
+        defer { close(camera) }
+        var timeout = timeval(tv_sec: 8, tv_usec: 0)
+        setsockopt(camera, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var buffer = [UInt8](repeating: 0, count: 2048)
+        let count = recv(camera, &buffer, buffer.count, 0)
+        guard count > 0 else { return }
+        let call = Data(buffer[0..<count])
+        record("camera says: \(String(decoding: call, as: UTF8.self).debugDescription)")
+        let message = FujiDiscoveryMessage.retarget(call, from: from, to: target)
+        // The SDK listens only during a search, so wait for it to open.
+        for _ in 0..<40 {
+            let sdk = socket(AF_INET, SOCK_STREAM, 0)
+            defer { close(sdk) }
+            var there = address(target, 51560)
+            let linked = withUnsafePointer(to: &there) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(sdk, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            guard linked == 0 else {
+                Thread.sleep(forTimeInterval: 0.25)
+                continue
+            }
+            setsockopt(sdk, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            _ = message.withUnsafeBytes { send(sdk, $0.baseAddress, message.count, 0) }
+            var answer = [UInt8](repeating: 0, count: 512)
+            let got = recv(sdk, &answer, answer.count, 0)
+            if got > 0 {
+                record("SDK answers: \(String(decoding: answer[0..<got], as: UTF8.self).debugDescription)")
+                _ = send(camera, answer, got, 0)
+            } else {
+                record("SDK gave no answer")
+            }
+            return
+        }
+        record("SDK was not listening")
     }
 }

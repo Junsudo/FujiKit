@@ -47,6 +47,15 @@ check("focus cap is eight longs", MemoryLayout<FXFocusPosCap>.size, 64)
 check("face frame is fourteen longs", MemoryLayout<FXFaceFrame>.size, 112)
 
 
+// ====== Discovery messages on the Mac's own network ======
+let beaconText = String(decoding: FujiDiscoveryMessage.beacon(host: "192.168.77.1"), as: UTF8.self)
+check("beacon matches what the SDK sends", beaconText, "DISCOVERY * HTTP/1.1\r\nHOST: 192.168.77.1\r\nMX: 5\r\nSERVICE: PCSS/1.0\r\n\u{0}")
+let cameraCall = Data("NOTIFY 192.168.77.1 HTTP/1.1\r\nDSC: 192.168.77.10\r\nHOST: 192.168.77.1\r\n".utf8)
+check("the call is retargeted, the camera's own address kept",
+      String(decoding: FujiDiscoveryMessage.retarget(cameraCall, from: "192.168.77.1", to: "192.168.78.1"), as: UTF8.self),
+      "NOTIFY 192.168.78.1 HTTP/1.1\r\nDSC: 192.168.77.10\r\nHOST: 192.168.78.1\r\n")
+
+
 // ====== Earlier shots in the save folder ======
 let shotNames = ["GFX_20261105_120000.RAF", "GFX_20261105_120000.JPG", "GFX_20261105_120000-1.JPG",
                  "GFX_20261104_090000.JPG", "notes.txt", ".DS_Store", "IMG_1.JPG"]
