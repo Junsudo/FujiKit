@@ -50,10 +50,6 @@ check("face frame is fourteen longs", MemoryLayout<FXFaceFrame>.size, 112)
 // ====== Discovery messages on the Mac's own network ======
 let beaconText = String(decoding: FujiDiscoveryMessage.beacon(host: "192.168.77.1"), as: UTF8.self)
 check("beacon matches what the SDK sends", beaconText, "DISCOVERY * HTTP/1.1\r\nHOST: 192.168.77.1\r\nMX: 5\r\nSERVICE: PCSS/1.0\r\n\u{0}")
-let cameraCall = Data("NOTIFY 192.168.77.1 HTTP/1.1\r\nDSC: 192.168.77.10\r\nHOST: 192.168.77.1\r\n".utf8)
-check("the call is retargeted, the camera's own address kept",
-      String(decoding: FujiDiscoveryMessage.retarget(cameraCall, from: "192.168.77.1", to: "192.168.78.1"), as: UTF8.self),
-      "NOTIFY 192.168.78.1 HTTP/1.1\r\nDSC: 192.168.77.10\r\nHOST: 192.168.78.1\r\n")
 
 
 // ====== Earlier shots in the save folder ======

@@ -351,8 +351,9 @@ final class TetherHotspot: ObservableObject {
 
 /// Stands in for the SDK on ap1. The SDK announces itself and listens only on
 /// en0, so the announcement is sent here, and a camera's call on TCP 51560 is
-/// carried across to the SDK's listener with the host in it corrected. Once the
-/// SDK accepts, it connects to the camera directly and this is out of the way.
+/// carried across to the SDK's listener unchanged: it reads the camera's address
+/// from the message, not the connection. Once it accepts, it connects to the
+/// camera on 15740 itself, and that route is ap1.
 private final class DiscoveryBeacon: @unchecked Sendable {
     private let lock = NSLock()
     private var running = true
@@ -445,21 +446,20 @@ private final class DiscoveryBeacon: @unchecked Sendable {
         while isRunning {
             let camera = accept(fd, nil, nil)
             guard camera >= 0 else { continue }
-            let target = sdkHost, from = host
-            Thread.detachNewThread { Self.carry(camera, from: from, to: target) }
+            let target = sdkHost
+            Thread.detachNewThread { Self.carry(camera, to: target) }
         }
     }
 
-    private static func carry(_ camera: Int32, from: String, to target: String) {
+    private static func carry(_ camera: Int32, to target: String) {
         defer { close(camera) }
         var timeout = timeval(tv_sec: 8, tv_usec: 0)
         setsockopt(camera, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var buffer = [UInt8](repeating: 0, count: 2048)
         let count = recv(camera, &buffer, buffer.count, 0)
         guard count > 0 else { return }
-        let call = Data(buffer[0..<count])
-        record("camera says: \(String(decoding: call, as: UTF8.self).debugDescription)")
-        let message = FujiDiscoveryMessage.retarget(call, from: from, to: target)
+        let message = Data(buffer[0..<count])
+        record("camera says: \(String(decoding: message, as: UTF8.self).debugDescription)")
         // The SDK listens only during a search, so wait for it to open.
         for _ in 0..<40 {
             let sdk = socket(AF_INET, SOCK_STREAM, 0)
