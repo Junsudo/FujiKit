@@ -150,7 +150,7 @@ long fx_set_filename_prefix(void *h, long w, const char *t) { return p_set(h, 0x
 long fx_cap_wb_tune(void *h, long m, long *a, long *b, long *c, long *d) { return p_cap(h, 0x2324L, 5L, m, a, b, c, d); }
 long fx_get_wb_tune(void *h, long m, long *r, long *b) { return p_get(h, 0x2305L, 3L, m, r, b); }
 long fx_set_wb_tune(void *h, long m, long r, long b) { return p_set(h, 0x2304L, 3L, m, r, b); }
-long fx_cap_mono(void *h, long *n1, long *l1, long *n2, long *l2) { return p_cap(h, 0x2196L, 4L, n1, l1, n2, l2); }
+long fx_cap_mono(void *h, long *n1, long *l1, long *n2, long *l2) { return p_cap(h, 0x2196L, 4L, n1, n2, l1, l2); }
 long fx_get_mono(void *h, long *w, long *g) { return p_get(h, 0x216BL, 2L, w, g); }
 long fx_set_mono(void *h, long w, long g) { return p_set(h, 0x216AL, 2L, w, g); }
 long fx_set_prop0(void *h, long code) { return p_set(h, code, 0L); }

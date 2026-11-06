@@ -42,6 +42,9 @@ func runXSDKProbe() -> Int32 {
         }
         let cam = XSDKCamera()
         let info = try cam.open()
+        if flag("--status") {
+            print("raw status:", cam.rawStatus())
+        }
         if flag("--controls") {
             for control in XSDKControl.all {
                 var value = "-", options = "-"

@@ -103,7 +103,7 @@ final class TetherSession: ObservableObject {
     @Published private(set) var shots: [TetherShot] = []
     @Published var reviewShotID: UUID?
     @Published private(set) var battery: Int?
-    @Published private(set) var framesLeft: Int?
+    @Published private(set) var cardSpace: String?
     @Published private(set) var buffered = 0
     @Published private(set) var saveTarget: TetherSaveTarget = .macAndCard
     @Published private(set) var faces: [XSDKCamera.Face] = []
@@ -486,7 +486,8 @@ final class TetherSession: ObservableObject {
     private struct Snapshot: Sendable {
         var items: [(id: String, value: Int?, options: [Int]?)] = []
         var battery: Int??
-        var framesLeft: Int??
+        var cardSpace: String??
+        var focusRange: (infinity: Int, near: Int, step: Int)?
         var buffered: Int?
         var shutterCount: Int?
         var mediaStatus: Int?
@@ -585,11 +586,12 @@ final class TetherSession: ObservableObject {
         }
         s.buffered = try? cam.bufferedFrames()
         s.focusPosition = try? cam.focusPosition()
+        if (try? cam.getProp(0x2202)) == 1 { s.focusRange = cam.focusRange() }
         s.faces = cam.faces()
         if look { s.focusArea = cam.focusArea() }
         if status {
             s.battery = .some(cam.batteryPercent())
-            s.framesLeft = .some(cam.cardFramesLeft())
+            s.cardSpace = .some(cam.cardSpace())
             s.shutterCount = cam.shutterCount()
             s.mediaStatus = cam.mediaStatus()
             // The SDK can drop liveview by itself; bring it back rather than
@@ -607,7 +609,8 @@ final class TetherSession: ObservableObject {
             controls[item.id] = ControlState(value: item.value, options: item.options ?? controls[item.id]?.options ?? [])
         }
         if let b = s.battery { battery = b }
-        if let f = s.framesLeft { framesLeft = f }
+        if let c = s.cardSpace { cardSpace = c }
+        if let r = s.focusRange { focusRange = r }
         if let b = s.buffered { buffered = b }
         if let c = s.shutterCount { shutterCount = c }
         if let m = s.mediaStatus {
@@ -759,19 +762,27 @@ final class TetherSession: ObservableObject {
 
     var isManualFocus: Bool { controls["focus"]?.value == 1 }
 
-    /// Moves the lens from where it is, in the SDK's smallest steps.
+    /// Moves the lens from where it is. The position and range only exist in
+    /// manual focus, so the camera goes there first.
     func nudgeFocus(steps: Int) {
-        guard let cam = camera, let at = focusPosition, let range = focusRange, !isBlocked else { return }
-        let low = min(range.infinity, range.near), high = max(range.infinity, range.near)
-        let direction = range.near > range.infinity ? 1 : -1
-        let target = min(high, max(low, at + steps * range.step * direction))
-        focusPosition = target
-        // Turning the focus by hand means manual focus, whatever was set.
+        guard let cam = camera, !isBlocked else { return }
         let manual = isManualFocus
         if !manual { controls["focus"]?.value = 1 }
         Task.detached { [weak self] in
-            if !manual { try? cam.setProp(0x2201, 1) }
-            let failure = Self.attempt { try cam.setFocusPosition(target) }
+            if !manual {
+                try? cam.setProp(0x2201, 1)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+            let range = cam.focusRange()
+            await self?.setFocusRange(range)
+            let failure = Self.attempt {
+                let at = try cam.focusPosition()
+                let step = range?.step ?? 4
+                let direction = (range?.near ?? 1) > (range?.infinity ?? 0) ? 1 : -1
+                var target = at + steps * step * direction
+                if let range { target = min(max(range.infinity, range.near), max(min(range.infinity, range.near), target)) }
+                try cam.setFocusPosition(target)
+            }
             if let failure { await self?.show("Focus: \(failure)", .warn) }
         }
     }
@@ -903,7 +914,7 @@ extension TetherSession {
         s.frame = photo
         s.fps = 24
         s.battery = 82
-        s.framesLeft = 412
+        s.cardSpace = "38.6 GB"
         s.afBox = (1, 1)
         s.shutterCount = 18342
         s.focusRange = (0, 4000, 4)

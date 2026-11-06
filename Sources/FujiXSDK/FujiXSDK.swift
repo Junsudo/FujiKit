@@ -321,14 +321,40 @@ public final class XSDKCamera: @unchecked Sendable {
     public func batteryPercent() -> Int? {
         var out = [Int](repeating: -1, count: 8)
         guard (try? call("CheckBatteryInfo") { h in out.withUnsafeMutableBufferPointer { fx_get_battery(h, $0.baseAddress) } }) != nil else { return nil }
-        return (0...100).contains(out[4]) ? out[4] : nil
+        // Levels first, then ratios: index 3 is the body battery's percentage.
+        return (0...100).contains(out[3]) ? out[3] : nil
     }
 
-    /// Frames that still fit on the card in slot 1.
-    public func cardFramesLeft() -> Int? {
+    /// Everything the status bar and focus control are built from, unprocessed.
+    public func rawStatus() -> String {
+        var battery = [Int](repeating: -1, count: 8)
+        let b = battery.withUnsafeMutableBufferPointer { p in handle.map { fx_get_battery($0, p.baseAddress) } ?? -9 }
+        var lines = ["battery rc \(b) \(battery)"]
+        for slot in 1...3 {
+            var blank = -1, sectors = -1, size = -1, card = -1
+            let r = handle.map { fx_get_media_capacity($0, slot, &blank, &sectors, &size, &card) } ?? -9
+            lines.append("slot \(slot) rc \(r) blank \(blank) sectors \(sectors) size \(size) card \(card) status \(mediaStatus(slot: slot).map(String.init) ?? "-")")
+        }
+        var cap = FXFocusPosCap()
+        let c = handle.map { fx_get_focus_cap($0, &cap) } ?? -9
+        lines.append("focus cap rc \(c) \(cap)")
+        lines.append("focus position \((try? focusPosition()).map(String.init) ?? "-")")
+        return lines.joined(separator: "\n")
+    }
+
+    public func mediaStatus(slot: Int) -> Int? {
+        var v = 0
+        return (try? call("GetMediaStatus") { fx_get_prop2($0, 0x4070, slot, &v) }) != nil ? v : nil
+    }
+
+    /// Space left on the card. In tether mode the frame count reads 0, so the
+    /// free sectors are what tells.
+    public func cardSpace() -> String? {
         var blank = 0, sectors = 0, size = 0, card = 0
         guard (try? call("GetMediaCapacity") { fx_get_media_capacity($0, 1, &blank, &sectors, &size, &card) }) != nil else { return nil }
-        return blank
+        if blank > 0 { return "\(blank)" }
+        guard sectors > 0, size > 0 else { return nil }
+        return String(format: "%.1f GB", Double(sectors) * Double(size) / 1_000_000_000)
     }
 
     /// 1 searching, 2 focused, 3 failed, 4 idle.
@@ -360,7 +386,8 @@ public final class XSDKCamera: @unchecked Sendable {
     /// Focus lens travel: infinity end, near end, and the smallest move.
     public func focusRange() -> (infinity: Int, near: Int, step: Int)? {
         var cap = FXFocusPosCap()
-        guard (try? call("CapFocusPos") { fx_get_focus_cap($0, &cap) }) != nil, cap.lDepthCap != 0 else { return nil }
+        guard (try? call("CapFocusPos") { fx_get_focus_cap($0, &cap) }) != nil,
+              cap.lPlsINF != cap.lPlsMOD else { return nil }     // all zero outside manual focus
         return (cap.lPlsINF, cap.lPlsMOD, max(1, cap.lMinStep))
     }
     public func focusPosition() throws -> Int { try getProp(0x2208) }

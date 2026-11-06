@@ -510,8 +510,8 @@ private struct TetherTopBar: View {
             }
             if let problem = tether.cardProblem {
                 status("sdcard", problem, tint: TetherTheme.accent)
-            } else if let f = tether.framesLeft {
-                status("sdcard", "\(f)", tint: TetherTheme.text2)
+            } else if let space = tether.cardSpace {
+                status("sdcard", space, tint: TetherTheme.text2)
             }
             if tether.buffered > 0 { status("square.stack.3d.down.right", "\(tether.buffered)", tint: TetherTheme.accent) }
             if tether.fps > 0 {
@@ -615,7 +615,7 @@ struct TetherPreview: View {
             }
             .overlay(alignment: .bottom) { transferPill }
             .overlay(alignment: .bottom) {
-                if tether.focusRange != nil, tether.transfer == nil {
+                if tether.frame != nil, tether.transfer == nil {
                     TetherFocusPill(tether: tether).padding(.bottom, 26)
                 }
             }
