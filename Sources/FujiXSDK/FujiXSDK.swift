@@ -142,7 +142,20 @@ public final class XSDKCamera: @unchecked Sendable {
     private func call(_ what: String, _ body: (UnsafeMutableRawPointer?) -> Int) throws {
         lock.lock(); defer { lock.unlock() }
         guard handle != nil else { throw FujiXSDK.Failure(what: what, apiCode: 0, errCode: 0x1001) }
-        guard body(handle) == 0 else { throw FujiXSDK.lastError(what, handle: handle) }
+        let start = DispatchTime.now().uptimeNanoseconds
+        let result = body(handle)
+        callCount += 1
+        callNanos += DispatchTime.now().uptimeNanoseconds - start
+        guard result == 0 else { throw FujiXSDK.lastError(what, handle: handle) }
+    }
+
+    private var callCount = 0
+    private var callNanos: UInt64 = 0
+    /// Calls made and time spent in them since the last look, for the session log.
+    public func takeCallStats() -> (calls: Int, seconds: Double) {
+        lock.lock(); defer { lock.unlock() }
+        defer { callCount = 0; callNanos = 0 }
+        return (callCount, Double(callNanos) / 1e9)
     }
 
     /// Opens the `index`-th camera from the last detect.
@@ -699,6 +712,14 @@ public final class XSDKCamera: @unchecked Sendable {
         defer { var ignored = 0; try? call("ReleaseEx custom WB end") { fx_release_ex($0, 0x8, &opt, &ignored) } }
         try call("ReleaseEx custom WB shot") { fx_release_ex($0, 0x0001_0000 | 0x0002_0000 | 0x2 | 0x1, &opt, &status) }
         return status
+    }
+
+    /// The crop frame the body draws, if any: x, y, width, height and colour.
+    /// Undocumented; read for the log until a camera shows what it holds.
+    public func cropFrame() -> [Int]? {
+        var out = [Int](repeating: 0, count: 8)
+        guard (try? call("GetCropAreaFrameInfo") { h in out.withUnsafeMutableBufferPointer { fx_crop_frame(h, $0.baseAddress) } }) != nil else { return nil }
+        return out
     }
 
     public func lensName() -> String? {

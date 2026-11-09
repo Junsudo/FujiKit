@@ -3,6 +3,8 @@
 import Foundation
 import FujiPTP
 import FujiXSDK
+import FujiMake
+import AVFoundation
 import CFujiXSDK
 
 var failures = 0
@@ -50,6 +52,9 @@ check("card fine has no problem text", XSDKValues.mediaProblem(1) == nil, true)
 check("card missing", XSDKValues.mediaProblem(3), "No card")
 check("MF assist peaking", XSDKValues.mfAssistLabel(6), "Peaking red low")
 check("MF assist meter with peaking", XSDKValues.mfAssistLabel(0x1005), "Meter + peak white high")
+check("camera peaking red high", XSDKValues.peaking(7).map { "\($0.color) \($0.high)" }, "1 true")
+check("camera peaking yellow low under the meter", XSDKValues.peaking(0x100A).map { "\($0.color) \($0.high)" }, "3 false")
+check("split image is not peaking", XSDKValues.peaking(2) == nil, true)
 check("auto power off disabled", XSDKValues.autoPowerOffLabel(3), "Off")
 check("focus limiter range", XSDKValues.focusLimiterLabel(3), "Range 2")
 check("signed shift", XSDKValues.signedLabel(4), "+4")
@@ -72,6 +77,17 @@ check("a new release is a new shot", assembler.add(kind: "RAF", release: 2, at: 
 check("a long gap is a new shot", assembler.add(kind: "JPG", release: 2, at: t0.addingTimeInterval(9)), true)
 check("HEIF keeps its place in a pair", FujiShotFiles.group(["GFX_1.RAF", "GFX_1.HEIC"]), [["GFX_1.HEIC", "GFX_1.RAF"]])
 check("a typed session name cannot leave the folder", FujiShotFiles.sessionFolderName("../a/b: c."), "a b  c")
+
+
+// ====== File names ======
+let noon = Date(timeIntervalSince1970: 1_793_966_400)
+check("a session name and number", FujiShotFiles.stem("{name}_{n}", name: "Kim", number: 7, date: noon), "Kim_0007")
+check("dark frames are marked", FujiShotFiles.stem("{name}_{n}", name: "Kim", number: 8, date: noon, dark: true), "DARK_Kim_0008")
+check("numbers carry on from the folder", FujiShotFiles.nextNumber(after: ["Kim_0003.RAF", "Kim_0012.JPG", "Kim_0012.RAF", "DARK_Kim_0013.RAF", "Lee_0099.RAF", "Kim_0004-1.JPG"],
+                                                                  template: "{name}_{n}", name: "Kim"), 14)
+check("an empty folder starts at one", FujiShotFiles.nextNumber(after: [], template: "{name}_{n}", name: "Kim"), 1)
+check("names with signs in them still count", FujiShotFiles.nextNumber(after: ["A+B (1)_0002.RAF"], template: "{name}_{n}", name: "A+B (1)"), 3)
+check("a counter-free template needs no number", FujiShotFiles.nextNumber(after: ["GFX_20261109_120000.RAF"], template: "GFX_{date}_{time}", name: "x"), 1)
 
 
 // ====== Ratings beside the file ======
@@ -230,6 +246,121 @@ var shot = FujiPollSchedule.State(); shot.shot = true
 check("a shot refreshes battery and card", plan2.due(at: 2, shot).contains(.status), true)
 
 
+// ====== Made on the Mac: focus stacks and timelapse movies ======
+/// A test card: stripes on one half, so sharpness lives on that side only.
+func card(sharpLeft: Bool, width: Int = 120, height: Int = 80) -> CGImage {
+    var px = [UInt8](repeating: 128, count: width * height * 4)
+    for y in 0..<height {
+        for x in 0..<width {
+            let p = (y * width + x) * 4
+            let sharp = sharpLeft ? x < width / 2 : x >= width / 2
+            let v: UInt8 = sharp ? ((x / 2 + y / 2) % 2 == 0 ? 20 : 235) : 128
+            px[p] = v; px[p + 1] = v; px[p + 2] = v; px[p + 3] = 255
+        }
+    }
+    let provider = CGDataProvider(data: Data(px) as CFData)!
+    return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+}
+let makeDir = FileManager.default.temporaryDirectory.appendingPathComponent("fujimake-\(ProcessInfo.processInfo.processIdentifier)")
+try? FileManager.default.createDirectory(at: makeDir, withIntermediateDirectories: true)
+let leftFile = makeDir.appendingPathComponent("a.png"), rightFile = makeDir.appendingPathComponent("b.png")
+try? FujiMake.write(card(sharpLeft: true), to: leftFile, type: .png)
+try? FujiMake.write(card(sharpLeft: false), to: rightFile, type: .png)
+if let stacked = try? FujiMake.focusStack([leftFile, rightFile]) {
+    let ctx = CGContext(data: nil, width: 120, height: 80, bitsPerComponent: 8, bytesPerRow: 480,
+                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.draw(stacked, in: CGRect(x: 0, y: 0, width: 120, height: 80))
+    let px = ctx.data!.bindMemory(to: UInt8.self, capacity: 120 * 80 * 4)
+    // Count pixels away from flat grey on each side: both sides should carry stripes.
+    func striped(_ xs: Range<Int>) -> Int {
+        var n = 0
+        for y in 10..<70 { for x in xs where abs(Int(px[(y * 120 + x) * 4]) - 128) > 60 { n += 1 } }
+        return n
+    }
+    check("the stack keeps the sharp left of one frame", striped(10..<50) > 2000, true)
+    check("and the sharp right of the other", striped(70..<110) > 2000, true)
+} else {
+    check("focus stack ran", false, true)
+}
+let movie = makeDir.appendingPathComponent("t.mov")
+let frames = (0..<6).map { $0 % 2 == 0 ? leftFile : rightFile }
+do {
+    try FujiMake.timelapse(frames, to: movie, fps: 24, width: 120, hevc: false)
+    let asset = AVURLAsset(url: movie)
+    check("the timelapse has six frames at 24 fps", abs(CMTimeGetSeconds(asset.duration) - 0.25) < 0.05, true)
+} catch {
+    check("timelapse written: \(error.localizedDescription)", false, true)
+}
+try? FileManager.default.removeItem(at: makeDir)
+
+
+// ====== Exposure fusion, focus meter, session metadata ======
+func flat(_ v: UInt8) -> URL {
+    let w = 60, h = 40
+    var px = [UInt8](repeating: v, count: w * h * 4)
+    for i in 0..<(w * h) { px[i * 4 + 3] = 255 }
+    let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                      provider: CGDataProvider(data: Data(px) as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("fuse-\(v)-\(ProcessInfo.processInfo.processIdentifier).png")
+    try? FujiMake.write(img, to: url, type: .png)
+    return url
+}
+let dark = flat(10), mid = flat(128), bright = flat(250)
+if let fused = try? FujiMake.fuseExposures([dark, mid, bright]) {
+    let ctx = CGContext(data: nil, width: 60, height: 40, bitsPerComponent: 8, bytesPerRow: 240,
+                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.draw(fused, in: CGRect(x: 0, y: 0, width: 60, height: 40))
+    let v = Int(ctx.data!.bindMemory(to: UInt8.self, capacity: 9600)[2420])
+    check("fusion leans on the well exposed frame", (100...156).contains(v), true)
+} else { check("fusion ran", false, true) }
+[dark, mid, bright].forEach { try? FileManager.default.removeItem(at: $0) }
+let plainPatch = [Float](repeating: 0.5, count: 400)
+var edgy = plainPatch; for i in stride(from: 0, to: 400, by: 3) { edgy[i] = 1 }
+check("a detailed patch scores higher", FujiStarFocus.contrast(gray: edgy, width: 20, height: 20) > FujiStarFocus.contrast(gray: plainPatch, width: 20, height: 20), true)
+let tagged = FujiShotSidecar.fresh(rating: 0, keywords: ["studio", "R&D", " "], caption: "Spring <lookbook>", copyright: "Kim")
+check("keywords land in a bag", tagged.contains("<rdf:li>studio</rdf:li><rdf:li>R&amp;D</rdf:li>"), true)
+check("the caption is escaped", tagged.contains("Spring &lt;lookbook&gt;"), true)
+check("the rating is still readable", FujiShotSidecar.rating(in: tagged), 0)
+
+
+// ====== Film simulation recipes ======
+let recipeText = """
+My Summer Chrome
+Film Simulation: Classic Negative
+Grain Effect: Strong, Small
+Color Chrome Effect: Strong
+Color Chrome FX Blue: Weak
+White Balance: 5200K, +2 Red & -4 Blue
+Dynamic Range: DR400
+Highlight: -1.5
+Shadow: +1
+Color: +3
+Sharpness: −2
+High ISO NR: -4
+Clarity: -3
+ISO: Auto, up to ISO 6400
+Exposure Compensation: +1/3 to +2/3 (typically)
+Lens Hood: yes
+"""
+let recipe = FujiRecipe.parse(recipeText)
+check("recipe name is its first line", recipe.name, "My Summer Chrome")
+check("film by its long name", recipe.values["film"], 17)
+check("grain strong small", recipe.values["grain"], 3)
+check("kelvin and shift", [recipe.values["wb"], recipe.values["kelvin"], recipe.values["wbred"], recipe.values["wbblue"]], [0x8007, 5200, 2, -4])
+check("tones in tenths", [recipe.values["highlight"], recipe.values["shadow"]], [-15, 10])
+check("a typographic minus counts", recipe.values["sharpness"], -20)
+check("noise reduction -4", recipe.values["nr"], 0x8000)
+check("exposure in thirds", recipe.values["ev"], 10)
+check("auto ISO and unknown lines are reported", recipe.unread, ["ISO: Auto, up to ISO 6400", "Lens Hood: yes"])
+check("acros with a filter", FujiRecipe.parse("Film Simulation: Acros+R").values["film"], 14)
+check("thirds with a whole stop", FujiRecipe.thirds("-1 2/3"), -5)
+let roundTrip = FujiRecipe.parse(FujiRecipe.text(name: "Back", values: recipe.values))
+check("a recipe written out reads back the same", roundTrip.values == recipe.values, true)
+
+
 // ====== Discovery messages on the Mac's own network ======
 let beaconText = String(decoding: FujiDiscoveryMessage.beacon(host: "192.168.77.1"), as: UTF8.self)
 check("beacon matches what the SDK sends", beaconText, "DISCOVERY * HTTP/1.1\r\nHOST: 192.168.77.1\r\nMX: 5\r\nSERVICE: PCSS/1.0\r\n\u{0}")
@@ -239,9 +370,12 @@ check("beacon matches what the SDK sends", beaconText, "DISCOVERY * HTTP/1.1\r\n
 let shotNames = ["GFX_20261105_120000.RAF", "GFX_20261105_120000.JPG", "GFX_20261105_120000-1.JPG",
                  "GFX_20261104_090000.JPG", "notes.txt", ".DS_Store", "IMG_1.JPG"]
 let shotGroups = FujiShotFiles.group(shotNames)
-check("shots newest first, one group per release", shotGroups.map { $0.first ?? "" },
-      ["GFX_20261105_120000-1.JPG", "GFX_20261105_120000.JPG", "GFX_20261104_090000.JPG"])
-check("JPEG is first in a RAW + JPEG pair", shotGroups[1], ["GFX_20261105_120000.JPG", "GFX_20261105_120000.RAF"])
+// Names follow the user's template now, so any picture counts; the app orders
+// the groups by when the files were written.
+check("one group per release, other files ignored", Set(shotGroups.map { $0.first ?? "" }),
+      ["GFX_20261105_120000-1.JPG", "GFX_20261105_120000.JPG", "GFX_20261104_090000.JPG", "IMG_1.JPG"])
+check("JPEG is first in a RAW + JPEG pair", shotGroups.first { $0.contains("GFX_20261105_120000.RAF") },
+      ["GFX_20261105_120000.JPG", "GFX_20261105_120000.RAF"])
 
 
 // ====== System DHCP lease file ======

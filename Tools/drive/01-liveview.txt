@@ -1,0 +1,7 @@
+# Liveview rate and delay: the session log gets a line every 10 s.
+wait 8
+state
+snap 01-start.png
+wait 32
+state
+quit

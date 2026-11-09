@@ -250,3 +250,5 @@ long fx_movie_get_shutter(void *h, long long *v) { OPT(f_pll, "XSDK_GetMovieShut
 long fx_movie_set_shutter(void *h, long long v) { OPT(f_ll, "XSDK_SetMovieShutterSpeed"); return f(h, v); }
 long fx_movie_cap_shutter(void *h, long *n, long long *l) { OPT(f_plpll, "XSDK_CapMovieShutterSpeed"); return f(h, n, l); }
 long fx_get_hms(void *h, long code, long *hh, long *mm, long *ss) { return p_get(h, code, 3L, hh, mm, ss); }
+// GetCropAreaFrameInfo: x, y, horizontal and vertical length, colour, alpha.
+long fx_crop_frame(void *h, long out[8]) { return p_get(h, 0x2269L, 1L, out); }

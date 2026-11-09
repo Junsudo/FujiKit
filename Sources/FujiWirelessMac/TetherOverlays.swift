@@ -8,6 +8,85 @@ import SwiftUI
 
 /// Rule-of-thirds — 2 vertical + 2 horizontal lines, dividing the frame in
 /// thirds. This is what the camera body shows on its own LCD when Grid ON.
+enum TetherGrid: String, CaseIterable, Identifiable {
+    case thirds, quarters, diagonal, golden
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .thirds: return "Thirds"
+        case .quarters: return "4 × 4"
+        case .diagonal: return "Diagonals"
+        case .golden: return "Golden ratio"
+        }
+    }
+}
+
+enum TetherGridColor: String, CaseIterable, Identifiable {
+    case white, yellow, green, red
+    var id: String { rawValue }
+    var label: String { rawValue.capitalized }
+    var color: Color {
+        switch self {
+        case .white: return .white
+        case .yellow: return Color(red: 1, green: 0.86, blue: 0.2)
+        case .green: return Color(red: 0.3, green: 1, blue: 0.45)
+        case .red: return Color(red: 1, green: 0.3, blue: 0.25)
+        }
+    }
+}
+
+/// The chosen composition grid: a solid line with a dark edge, so it reads on
+/// a white wall and on a night sky alike.
+struct TetherGridOverlay: View {
+    let style: TetherGrid
+    var color: TetherGridColor = .white
+
+    var body: some View {
+        ZStack {
+            lines.stroke(Color.black.opacity(0.5), lineWidth: 3.5)
+            lines.stroke(color.color.opacity(0.95), lineWidth: 1.5)
+        }
+    }
+
+    private var lines: some Shape { GridLines(style: style) }
+}
+
+private struct GridLines: Shape {
+    let style: TetherGrid
+
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width, h = rect.height
+        return Path { p in
+                func line(_ a: CGPoint, _ b: CGPoint) { p.move(to: a); p.addLine(to: b) }
+                switch style {
+                case .thirds:
+                    for f in [1.0 / 3, 2.0 / 3] {
+                        line(CGPoint(x: w * f, y: 0), CGPoint(x: w * f, y: h))
+                        line(CGPoint(x: 0, y: h * f), CGPoint(x: w, y: h * f))
+                    }
+                case .quarters:
+                    for f in [0.25, 0.5, 0.75] {
+                        line(CGPoint(x: w * f, y: 0), CGPoint(x: w * f, y: h))
+                        line(CGPoint(x: 0, y: h * f), CGPoint(x: w, y: h * f))
+                    }
+                case .diagonal:
+                    line(.zero, CGPoint(x: w, y: h))
+                    line(CGPoint(x: w, y: 0), CGPoint(x: 0, y: h))
+                    for f in [1.0 / 3, 2.0 / 3] {
+                        line(CGPoint(x: w * f, y: 0), CGPoint(x: w * f, y: h))
+                        line(CGPoint(x: 0, y: h * f), CGPoint(x: w, y: h * f))
+                    }
+                case .golden:
+                    let g = 0.382
+                    for f in [g, 1 - g] {
+                        line(CGPoint(x: w * f, y: 0), CGPoint(x: w * f, y: h))
+                        line(CGPoint(x: 0, y: h * f), CGPoint(x: w, y: h * f))
+                    }
+                }
+            }
+    }
+}
+
 struct RuleOfThirdsOverlay: View {
     var body: some View {
         GeometryReader { geo in
@@ -51,11 +130,13 @@ enum ProcessedLiveview {
 
     static func applyEffects(_ nsimg: NSImage, zebra: Bool, shadowZebra: Bool = false, peaking: Bool, isolate: Int = 0) -> NSImage? {
         guard let cg = nsimg.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let out = applyEffects(cg, zebra: zebra, shadowZebra: shadowZebra, peaking: peaking, isolate: isolate) else { return nil }
+              let out = applyEffects(cg, zebra: zebra, shadowZebra: shadowZebra, peaking: peaking, isolate: isolate, peakColor: nil, peakHigh: false) else { return nil }
         return NSImage(cgImage: out, size: NSSize(width: out.width, height: out.height))
     }
 
-    static func applyEffects(_ cg: CGImage, zebra: Bool, shadowZebra: Bool = false, peaking: Bool, isolate: Int = 0) -> CGImage? {
+    /// `peakColor` follows the camera's own MF assist when it is set to peaking.
+    static func applyEffects(_ cg: CGImage, zebra: Bool, shadowZebra: Bool = false, peaking: Bool, isolate: Int = 0,
+                             peakColor: CIColor? = nil, peakHigh: Bool = false) -> CGImage? {
         var ci = CIImage(cgImage: cg)
         // Channel isolate — zero out the other two channels. Not a colour
         // conversion, just a look at what one channel contributes.
@@ -116,8 +197,8 @@ enum ProcessedLiveview {
                     "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
                     "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
                 ])
-                .applyingFilter("CIColorThreshold", parameters: ["inputThreshold": 0.45])
-            let cyan = CIImage(color: CIColor(red: 0.2, green: 1, blue: 1)).cropped(to: ci.extent)
+                .applyingFilter("CIColorThreshold", parameters: ["inputThreshold": peakHigh ? 0.3 : 0.45])
+            let cyan = CIImage(color: peakColor ?? CIColor(red: 0.2, green: 1, blue: 1)).cropped(to: ci.extent)
             let highlight = cyan.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: ci.extent),
                 kCIInputMaskImageKey: edges,

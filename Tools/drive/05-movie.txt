@@ -1,0 +1,17 @@
+# Movie mode by SDK, a 5 s recording, back to still.
+wait 8
+state
+movie on
+wait 4
+state
+snap 05-movie.png
+rec
+wait 5
+state
+rec
+wait 4
+state
+movie off
+wait 4
+state
+quit

@@ -1,0 +1,27 @@
+# Slider, smallest steps, and the loupe on the camera's zoom.
+wait 8
+state
+set focus MF
+wait 2
+slider 1.0
+wait 2
+state
+slider 0.3
+wait 2
+state
+nudge 1
+wait 1
+nudge -1
+wait 1
+state
+loupe on
+wait 4
+state
+snap 02-loupe.png
+loupe off
+wait 3
+state
+set focus AF-C
+wait 2
+state
+quit

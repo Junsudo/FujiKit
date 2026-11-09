@@ -54,6 +54,18 @@ struct TetherCommands: Commands {
             Button("New Session…") { tether.newSession() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
             Button("Copy Rated Shots to Selects") { tether.copySelects() }
+            Divider()
+            Button("Make Timelapse Movie…") { tether.makeTimelapse() }.disabled(tether.making != nil)
+            Button("Merge Focus Stack…") { tether.mergeFocusStack() }.disabled(tether.making != nil)
+            Button("Merge Exposures…") { tether.mergeExposures() }.disabled(tether.making != nil)
+            Divider()
+            Button("Client View") { TetherClientWindow.toggle(tether) }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+            Button("Phone Remote…") { TetherRemotePanel.show(tether) }
+        }
+        CommandGroup(replacing: .help) {
+            Button("Keyboard Shortcuts") { TetherShortcuts.show() }
+                .keyboardShortcut("/", modifiers: [.command])
         }
         CommandGroup(after: .toolbar) {
             ForEach(TetherOverlay.allCases) { overlay in

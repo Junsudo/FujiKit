@@ -1,0 +1,16 @@
+# Two bulb frames of 5 s, then one dark. Leaves M and BULB; puts S and 1/50 back.
+wait 8
+state
+bulbplan 2 5 1
+start
+wait 2
+snap 04-bulb.png
+until-idle
+wait 3
+state
+set ae S
+wait 2
+set shutter 1/50
+wait 2
+state
+quit

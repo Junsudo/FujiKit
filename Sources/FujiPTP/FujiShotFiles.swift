@@ -9,7 +9,7 @@ public enum FujiShotFiles {
     /// Newest first, JPEG leading in each group. Other files are ignored.
     public static func group(_ names: [String]) -> [[String]] {
         var groups: [String: [String]] = [:]
-        for name in names where name.hasPrefix("GFX_") {
+        for name in names where !name.hasPrefix(".") {
             let url = URL(fileURLWithPath: name)
             guard extensions.contains(url.pathExtension.uppercased()) else { continue }
             groups[url.deletingPathExtension().lastPathComponent, default: []].append(name)
@@ -18,6 +18,41 @@ public enum FujiShotFiles {
             extensions.firstIndex(of: URL(fileURLWithPath: name).pathExtension.uppercased()) ?? extensions.count
         }
         return groups.keys.sorted(by: >).map { stem in groups[stem]!.sorted { rank($0) < rank($1) } }
+    }
+
+    /// The stem for a new shot. `{name}` is the session, `{n}` a four-digit
+    /// count, `{date}` and `{time}` the moment; dark frames lead with DARK_.
+    public static func stem(_ template: String, name: String, number: Int, date: Date, dark: Bool = false) -> String {
+        let d = DateFormatter(), t = DateFormatter()
+        d.dateFormat = "yyyyMMdd"
+        t.dateFormat = "HHmmss"
+        let stem = template
+            .replacingOccurrences(of: "{name}", with: name)
+            .replacingOccurrences(of: "{n}", with: String(format: "%04d", number))
+            .replacingOccurrences(of: "{date}", with: d.string(from: date))
+            .replacingOccurrences(of: "{time}", with: t.string(from: date))
+        return dark ? "DARK_" + stem : stem
+    }
+
+    /// The number after the highest already in the folder for this template,
+    /// so a session picks up where it stopped instead of overwriting.
+    public static func nextNumber(after names: [String], template: String, name: String) -> Int {
+        guard template.contains("{n}") else { return 1 }
+        var pattern = NSRegularExpression.escapedPattern(for: template)
+        pattern = pattern.replacingOccurrences(of: "\\{name\\}", with: NSRegularExpression.escapedPattern(for: name))
+            .replacingOccurrences(of: "\\{n\\}", with: "(\\d+)")
+            .replacingOccurrences(of: "\\{date\\}", with: "\\d{8}")
+            .replacingOccurrences(of: "\\{time\\}", with: "\\d{6}")
+        guard let regex = try? NSRegularExpression(pattern: "^(?:DARK_)?" + pattern + "(?:-\\d+)?$") else { return 1 }
+        var highest = 0
+        for file in names {
+            let stem = URL(fileURLWithPath: file).deletingPathExtension().lastPathComponent
+            let range = NSRange(stem.startIndex..., in: stem)
+            if let m = regex.firstMatch(in: stem, range: range), let r = Range(m.range(at: 1), in: stem), let n = Int(stem[r]) {
+                highest = max(highest, n)
+            }
+        }
+        return highest + 1
     }
 
     /// A folder name from what someone typed: no path, nothing Finder hides.
@@ -71,6 +106,33 @@ public enum FujiShotSidecar {
         guard let open = existing.range(of: "<rdf:Description") else { return existing }
         let namespace = existing.contains("xmlns:xmp=") ? "" : #" xmlns:xmp="http://ns.adobe.com/xap/1.0/""#
         return existing.replacingCharacters(in: open, with: "<rdf:Description\(namespace) xmp:Rating=\"\(rating)\"")
+    }
+
+    /// A new sidecar with keywords and a caption, for the shots of a session.
+    public static func fresh(rating: Int, keywords: [String], caption: String, copyright: String = "") -> String {
+        func esc(_ s: String) -> String {
+            s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+        }
+        let words = keywords.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        var body = ""
+        if !words.isEmpty {
+            body += "   <dc:subject><rdf:Bag>" + words.map { "<rdf:li>\(esc($0))</rdf:li>" }.joined() + "</rdf:Bag></dc:subject>\n"
+        }
+        if !caption.isEmpty {
+            body += "   <dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">\(esc(caption))</rdf:li></rdf:Alt></dc:description>\n"
+        }
+        if !copyright.isEmpty {
+            body += "   <dc:rights><rdf:Alt><rdf:li xml:lang=\"x-default\">\(esc(copyright))</rdf:li></rdf:Alt></dc:rights>\n"
+        }
+        return """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/">
+         <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmp:Rating="\(rating)">
+        \(body)  </rdf:Description>
+         </rdf:RDF>
+        </x:xmpmeta>
+
+        """
     }
 
     public static func rating(in text: String) -> Int? {

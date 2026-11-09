@@ -1,8 +1,11 @@
 import AppKit
+import CoreImage
 import FujiPTP
 import ImageIO
 import FujiXSDK
+import FujiMake
 import SwiftUI
+import UserNotifications
 
 // Wireless tethered shooting through the FUJIFILM Camera Control SDK.
 //
@@ -16,12 +19,13 @@ import SwiftUI
 
 /// Where a shot should end up.
 enum TetherSaveTarget: String, CaseIterable, Identifiable {
-    case mac, macAndCard, card
+    case mac, macAndCard, jpegHere, card
     var id: String { rawValue }
     var label: String {
         switch self {
         case .mac: return "Mac"
         case .macAndCard: return "Mac + card"
+        case .jpegHere: return "JPEG here, RAW on card"
         case .card: return "Card (preview here)"
         }
     }
@@ -29,6 +33,7 @@ enum TetherSaveTarget: String, CaseIterable, Identifiable {
         switch self {
         case .mac: return "Files come to this Mac and are not written to the card."
         case .macAndCard: return "Files are written to the card and sent to this Mac. Liveview pauses while each one arrives."
+        case .jpegHere: return "Everything is written to the card; only the JPEG or HEIF comes here. Over Wi-Fi a RAW takes most of a minute, a JPEG seconds."
         case .card: return "Files stay on the card. Only a small preview comes here, so liveview keeps running."
         }
     }
@@ -61,7 +66,19 @@ enum TetherSidecar {
 /// A frame around the picture for a crop the camera does not make itself.
 /// These are the GFX aspect ratios; 4:3 is the whole sensor.
 enum TetherCropMask: String, CaseIterable, Identifiable {
-    case off, r3x2, r16x9, r65x24, r17x6, r1x1, r5x4, r4x5, r7x6
+    case off, r3x2, r16x9, r65x24, r17x6, r1x1, r5x4, r4x5, r7x6, custom
+    /// Any shape, typed in: width and height, kept between sessions.
+    static var customShape: (w: Double, h: Double) {
+        get {
+            let d = UserDefaults.standard
+            return (d.object(forKey: "tether.customW") as? Double ?? 2, d.object(forKey: "tether.customH") as? Double ?? 1)
+        }
+        set {
+            UserDefaults.standard.set(newValue.w, forKey: "tether.customW")
+            UserDefaults.standard.set(newValue.h, forKey: "tether.customH")
+        }
+    }
+    private static func trim(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(format: "%.2g", v) }
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -74,6 +91,7 @@ enum TetherCropMask: String, CaseIterable, Identifiable {
         case .r5x4: return "5:4"
         case .r4x5: return "4:5"
         case .r7x6: return "7:6"
+        case .custom: return "\(Self.trim(Self.customShape.w)):\(Self.trim(Self.customShape.h))"
         }
     }
     var ratio: CGFloat? {
@@ -87,6 +105,7 @@ enum TetherCropMask: String, CaseIterable, Identifiable {
         case .r5x4: return 5.0 / 4
         case .r4x5: return 4.0 / 5
         case .r7x6: return 7.0 / 6
+        case .custom: return CGFloat(Self.customShape.w / max(0.01, Self.customShape.h))
         }
     }
 }
@@ -112,6 +131,13 @@ enum TetherOverlay: String, CaseIterable, Identifiable {
         case .shadowZebra: return "Shadow zebra"
         }
     }
+}
+
+/// What the decoder works into each frame.
+struct TetherEffects: Sendable {
+    var peaking = false, zebra = false, shadow = false
+    var peakColor: CIColor?
+    var peakHigh = false
 }
 
 /// The picture, every frame. On its own so that only the image view redraws:
@@ -207,6 +233,17 @@ final class TetherSession: ObservableObject {
     /// Laid over the liveview to line up the next frame.
     @Published var ghostShotID: UUID?
     @Published var ghostOpacity = 0.4
+    /// A layout or reference picture from a file, laid over the liveview.
+    @Published private(set) var overlayFile: NSImage?
+    @Published var keywords: String { didSet { UserDefaults.standard.set(keywords, forKey: "tether.keywords") } }
+    @Published var caption: String { didSet { UserDefaults.standard.set(caption, forKey: "tether.caption") } }
+    /// Barcodes and QR codes read through the lens name the next shots.
+    @Published var scanCodes = false { didSet { startMeter() } }
+    @Published private(set) var code: String?
+    /// The loupe's sharpness for subjects without stars: higher is sharper.
+    @Published private(set) var sharpness: Double?
+    @Published private(set) var sharpHistory: [Double] = []
+    let remote = TetherRemote()
     @Published var cropMask: TetherCropMask {
         didSet { UserDefaults.standard.set(cropMask.rawValue, forKey: "tether.crop") }
     }
@@ -214,6 +251,10 @@ final class TetherSession: ObservableObject {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(plan), forKey: "tether.plan") }
     }
     @Published private(set) var run: TetherRun?
+    /// The files of the last sequence, one per frame, for a movie or a stack.
+    @Published private(set) var lastRun: (kind: FujiSequencePlan.Kind, files: [URL])?
+    /// A movie or stack being made, and how far along.
+    @Published private(set) var making: (title: String, done: Double)?
     @Published private(set) var presets: [FujiPreset] {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(presets), forKey: "tether.presets") }
     }
@@ -251,6 +292,16 @@ final class TetherSession: ObservableObject {
         didSet { UserDefaults.standard.set(pinned, forKey: "tether.pinned") }
     }
     private var liveViewPaused = false
+    enum Naming: String, CaseIterable { case time, session, code }
+    /// Date and time, or the session's name and a running number.
+    @Published var naming: Naming {
+        didSet {
+            UserDefaults.standard.set(naming.rawValue, forKey: "tether.naming")
+            applyNaming()
+        }
+    }
+    @Published private(set) var backupFolder: URL?
+    @Published private(set) var backupProblem: String?
     @Published var bulbSeconds: Int {
         didSet { UserDefaults.standard.set(bulbSeconds, forKey: "tether.bulb") }
     }
@@ -271,7 +322,9 @@ final class TetherSession: ObservableObject {
     @Published var overlays: Set<TetherOverlay> {
         didSet {
             UserDefaults.standard.set(overlays.map(\.rawValue), forKey: "tether.overlays")
-            shared.effects = (overlays.contains(.peaking), overlays.contains(.zebra), overlays.contains(.shadowZebra))
+            refreshEffects()
+        shared.backup = backupFolder
+        applyNaming()
         }
     }
     @Published var autoReview: Bool {
@@ -300,6 +353,7 @@ final class TetherSession: ObservableObject {
     private var diskWarned = false
     private var arrivalsAtRelease = 0
     private var lastWrite = Date.distantPast
+    private var lastRunID: Date?
 
     let hotspot: TetherHotspot
     private var camera: XSDKCamera?
@@ -318,10 +372,30 @@ final class TetherSession: ObservableObject {
         private var _folder: URL = FileManager.default.temporaryDirectory
         private var _releases = 0
         private var _optionsStale = true
-        private var _stemPrefix = "GFX_"
-        var stemPrefix: String {
-            get { lock.lock(); defer { lock.unlock() }; return _stemPrefix }
-            set { lock.lock(); _stemPrefix = newValue; lock.unlock() }
+        private var _skipRaw = false
+        /// RAW stays on the card; only the JPEG or HEIF comes across.
+        var skipRaw: Bool {
+            get { lock.lock(); defer { lock.unlock() }; return _skipRaw }
+            set { lock.lock(); _skipRaw = newValue; lock.unlock() }
+        }
+        let metrics = TetherMetrics()
+        private var _naming = (template: "GFX_{date}_{time}", name: "", number: 1, dark: false)
+        /// How the next shot is named, and the running count for `{n}`.
+        var naming: (template: String, name: String, number: Int, dark: Bool) {
+            get { lock.lock(); defer { lock.unlock() }; return _naming }
+            set { lock.lock(); _naming = newValue; lock.unlock() }
+        }
+        func nextStem() -> String {
+            lock.lock(); defer { lock.unlock() }
+            let stem = FujiShotFiles.stem(_naming.template, name: _naming.name, number: _naming.number, date: Date(), dark: _naming.dark)
+            if _naming.template.contains("{n}") { _naming.number += 1 }
+            return stem
+        }
+        private var _backup: URL?
+        /// A second folder every file is copied to.
+        var backup: URL? {
+            get { lock.lock(); defer { lock.unlock() }; return _backup }
+            set { lock.lock(); _backup = newValue; lock.unlock() }
         }
         private var _manualFocus = false
 
@@ -372,9 +446,9 @@ final class TetherSession: ObservableObject {
         }
         func frameShown() { lock.lock(); _framePending = false; lock.unlock() }
 
-        private var _effects: (peaking: Bool, zebra: Bool, shadow: Bool) = (false, false, false)
+        private var _effects = TetherEffects()
         /// Picture aids worked in while decoding, off the main thread.
-        var effects: (peaking: Bool, zebra: Bool, shadow: Bool) {
+        var effects: TetherEffects {
             get { lock.lock(); defer { lock.unlock() }; return _effects }
             set { lock.lock(); _effects = newValue; lock.unlock() }
         }
@@ -396,6 +470,7 @@ final class TetherSession: ObservableObject {
     }
 
     private let decodeQueue = DispatchQueue(label: "fuji.tether.decode", qos: .userInteractive)
+    private var metricsTask: Task<Void, Never>?
 
     init(hotspot: TetherHotspot? = nil) {
         // Off USB there is no network to raise: a stand-in that is never started.
@@ -404,6 +479,8 @@ final class TetherSession: ObservableObject {
         // Every session starts with PC priority; a toggle lasts that session.
         lockCamera = true
         artist = d.string(forKey: "tether.artist") ?? ""
+        keywords = d.string(forKey: "tether.keywords") ?? ""
+        caption = d.string(forKey: "tether.caption") ?? ""
         comment = d.string(forKey: "tether.comment") ?? ""
         copyright = d.string(forKey: "tether.copyright") ?? ""
         filenamePrefix = d.string(forKey: "tether.prefix") ?? ""
@@ -413,13 +490,17 @@ final class TetherSession: ObservableObject {
         presets = d.data(forKey: "tether.presets").flatMap { try? JSONDecoder().decode([FujiPreset].self, from: $0) } ?? []
         bulbSeconds = d.object(forKey: "tether.bulb") as? Int ?? 60
         pinned = d.stringArray(forKey: "tether.pinned") ?? []
+        grid = d.string(forKey: "tether.grid").flatMap(TetherGrid.init(rawValue:)) ?? .thirds
+        gridColor = d.string(forKey: "tether.gridColor").flatMap(TetherGridColor.init(rawValue:)) ?? .white
+        naming = d.string(forKey: "tether.naming").flatMap(Naming.init(rawValue:)) ?? .time
+        backupFolder = d.url(forKey: "tether.backup")
         starFocus = d.object(forKey: "tether.starFocus") as? Int
         beforeAstro = (nil, nil)
         overlays = Set((d.stringArray(forKey: "tether.overlays") ?? ["histogram"]).compactMap(TetherOverlay.init(rawValue:)))
         saveFolder = d.url(forKey: "tether.folder")
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/FujiTether", isDirectory: true)
         shared.folder = saveFolder
-        shared.effects = (overlays.contains(.peaking), overlays.contains(.zebra), overlays.contains(.shadowZebra))
+        refreshEffects()
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -527,7 +608,8 @@ final class TetherSession: ObservableObject {
                      "firmware \(cam.firmwareVersion() ?? "?")",
                      "release modes \(cam.releaseModes().map { String($0, radix: 16) })",
                      "locks \(cam.locks().map(String.init(describing:)) ?? "?")",
-                     "limiter range \(cam.limiterRange())"]
+                     "limiter range \(cam.limiterRange())",
+                     "crop frame \(cam.cropFrame().map { "\($0)" } ?? "?")"]
         for control in XSDKControl.all {
             var value = "-", options = "-"
             do { value = "\(try control.read(cam))" } catch { value = "ERR \(error.localizedDescription)" }
@@ -578,6 +660,7 @@ final class TetherSession: ObservableObject {
                 let saved = UserDefaults.standard.string(forKey: "tether.target").flatMap(TetherSaveTarget.init(rawValue:))
                 saveTarget = saved ?? (media == 4 ? .mac : .macAndCard)
                 shared.previewOnly = saveTarget == .card
+                shared.skipRaw = saveTarget == .jpegHere
                 sendCameraSetup(cam, media: media)
             } else {
                 reconnectAttempt = nil
@@ -611,6 +694,8 @@ final class TetherSession: ObservableObject {
     }
 
     func disconnect() {
+        metricsTask?.cancel()
+        remote.stop()
         userStopped = true
         stopSequence()
         stayAwake(false)
@@ -647,7 +732,12 @@ final class TetherSession: ObservableObject {
         let folder = saveFolder
         Task.detached { [weak self] in
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-            let groups = FujiShotFiles.group(names).prefix(30)
+            // Newest written first: names no longer sort by time.
+            func written(_ group: [String]) -> Date {
+                group.compactMap { (try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent($0).path))?[.modificationDate] as? Date }
+                    .max() ?? .distantPast
+            }
+            let groups = FujiShotFiles.group(names).sorted { written($0) > written($1) }.prefix(30)
             let earlier = groups.map { group -> TetherShot in
                 let files = group.map { folder.appendingPathComponent($0) }
                 return TetherShot(id: UUID(), preview: files.lazy.compactMap(Self.thumbnail).first, files: files,
@@ -720,6 +810,7 @@ final class TetherSession: ObservableObject {
         let previous = saveTarget
         saveTarget = target
         shared.previewOnly = target == .card
+        shared.skipRaw = target == .jpegHere
         UserDefaults.standard.set(target.rawValue, forKey: "tether.target")
         guard let cam = camera else { return }
         // XSDK_MEDIAREC: 1 RAW + JPEG on the card, 4 nothing on the card.
@@ -734,6 +825,7 @@ final class TetherSession: ObservableObject {
         if let failure {
             saveTarget = previous
             shared.previewOnly = previous == .card
+            shared.skipRaw = previous == .jpegHere
             show("Could not change the destination: \(failure)", .warn)
         } else {
             show("Saving to \(target.label)", .ok)
@@ -779,6 +871,7 @@ final class TetherSession: ObservableObject {
     private func startPump(_ cam: XSDKCamera) {
         shared.running = true
         let shared = self.shared
+        startMetrics(cam)
         let decode = decodeQueue
         let thread = Thread { [weak self] in
             var frames = 0, fpsStart = Date()
@@ -791,7 +884,9 @@ final class TetherSession: ObservableObject {
                     }
                     if info.kind == .live {
                         let data = try cam.readImage(size: info.size)
+                        let arrived = DispatchTime.now().uptimeNanoseconds
                         shared.frameRead()
+                        shared.metrics.frame()
                         frames += 1
                         let elapsed = Date().timeIntervalSince(fpsStart)
                         if elapsed >= 1 {
@@ -807,6 +902,8 @@ final class TetherSession: ObservableObject {
                                 DispatchQueue.main.async {
                                     MainActor.assumeIsolated { self?.frame = picture }
                                     shared.frameShown()
+                                    // From the last byte read to the layer holding the picture.
+                                    shared.metrics.shown(Double(DispatchTime.now().uptimeNanoseconds - arrived) / 1e6)
                                 }
                             }
                         }
@@ -815,14 +912,14 @@ final class TetherSession: ObservableObject {
                     // A shot. RAW and JPEG of one release share a shot and a stem.
                     if assembler.add(kind: info.kind.fileExtension, release: shared.releases, at: Date()) {
                         shotID = UUID()
-                        shotStem = Self.stem(prefix: shared.stemPrefix)
+                        shotStem = shared.nextStem()
                     }
                     let id = shotID!
                     var preview: NSImage?
                     if info.previewSize > 0, let d = try? cam.readPreview(size: info.previewSize) { preview = NSImage(data: d) }
                     let picture = preview
                     Task { @MainActor in self?.shotBegan(id, picture) }
-                    if shared.previewOnly {
+                    if shared.previewOnly || (shared.skipRaw && info.kind == .raw) {
                         try cam.discardImage()
                         Task { @MainActor in self?.shotFinished(id, nil, nil, failed: false) }
                         continue
@@ -831,6 +928,15 @@ final class TetherSession: ObservableObject {
                     Task { @MainActor in self?.transfer = Transfer(label: label, started: Date()) }
                     let data = try cam.readImage(size: info.size)
                     let url = Self.write(data, stem: shotStem, ext: info.kind.fileExtension, folder: shared.folder)
+                    if let url, let backup = shared.backup {
+                        // A copy elsewhere, off the camera's thread; a failure is said out loud.
+                        DispatchQueue.global(qos: .utility).async {
+                            let target = backup.appendingPathComponent(url.lastPathComponent)
+                            let ok = (try? FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)) != nil
+                                && (FileManager.default.fileExists(atPath: target.path) || (try? FileManager.default.copyItem(at: url, to: target)) != nil)
+                            if !ok { Task { @MainActor in self?.backupFailed(url.lastPathComponent) } }
+                        }
+                    }
                     let full = preview == nil && info.kind == .jpeg ? NSImage(data: data) : nil
                     Task { @MainActor in self?.shotFinished(id, url, full, failed: url == nil) }
                 } catch {
@@ -984,6 +1090,7 @@ final class TetherSession: ObservableObject {
         shared.manualFocus = isManualFocus
         if let free = s.macFree { checkDisk(free) }
         adaptLiveView()
+        refreshEffects()
         if s.liveViewOff { show("Liveview restarted", .info) }
         updatePollState()
     }
@@ -1005,23 +1112,50 @@ final class TetherSession: ObservableObject {
         shared.pollState = p
     }
 
+    /// Every ten seconds, a line in the session log: what the liveview managed
+    /// and what the polling cost, so a session can be judged afterwards.
+    private func startMetrics(_ cam: XSDKCamera) {
+        metricsTask?.cancel()
+        let metrics = shared.metrics
+        let link = isUSB ? "usb" : "wifi"
+        metricsTask = Task.detached {
+            let log = TetherMetrics.logURL
+            let stamp = ISO8601DateFormatter()
+            try? FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: log.path) { try? Data().write(to: log) }
+            var last = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                let now = Date()
+                let window = metrics.take()
+                let calls = cam.takeCallStats()
+                let span = now.timeIntervalSince(last)
+                last = now
+                let line = String(format: "%@ %@ fps %.1f shown p50 %.0f ms p95 %.0f ms calls/s %.1f busy %.0f%%\n",
+                                  stamp.string(from: now), link, Double(window.frames) / span, window.p50, window.p95,
+                                  Double(calls.calls) / span, 100 * calls.seconds / span)
+                if let h = try? FileHandle(forWritingTo: log) {
+                    h.seekToEndOfFile()
+                    h.write(Data(line.utf8))
+                    try? h.close()
+                }
+            }
+        }
+    }
+
     /// JPEG to a ready bitmap, with any picture aids, before the main thread sees it.
-    private nonisolated static func decode(_ data: Data, effects: (peaking: Bool, zebra: Bool, shadow: Bool)) -> NSImage? {
+    private nonisolated static func decode(_ data: Data, effects: TetherEffects) -> NSImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               var image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
         else { return nil }
         if effects.peaking || effects.zebra || effects.shadow,
-           let worked = ProcessedLiveview.applyEffects(image, zebra: effects.zebra, shadowZebra: effects.shadow, peaking: effects.peaking) {
+           let worked = ProcessedLiveview.applyEffects(image, zebra: effects.zebra, shadowZebra: effects.shadow, peaking: effects.peaking,
+                                                       peakColor: effects.peakColor, peakHigh: effects.peakHigh) {
             image = worked
         }
         return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
     }
 
-    private nonisolated static func stem(prefix: String = "GFX_") -> String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyyMMdd_HHmmss"
-        return prefix + f.string(from: Date())
-    }
 
     private nonisolated static func write(_ data: Data, stem: String, ext: String, folder: URL) -> URL? {
         var url = folder.appendingPathComponent("\(stem).\(ext)")
@@ -1056,7 +1190,23 @@ final class TetherSession: ObservableObject {
         lastArrival = Date()
         guard let i = shots.firstIndex(where: { $0.id == id }) else { return }
         shots[i].isStillArriving = false
-        if let url { shots[i].files.append(url) }
+        if let url {
+            writeSessionMetadata(for: url)
+            shots[i].files.append(url)
+            // One file per frame for what is made afterwards: the picture that
+            // opens fastest, which replaces the RAW when its pair arrives.
+            if let r = run, !shared.naming.dark {
+                var files = lastRun?.kind == r.plan.kind && lastRunID == r.started ? lastRun!.files : []
+                let others = shots[i].files.dropLast()
+                if let pairIndex = files.lastIndex(where: { others.contains($0) }) {
+                    if url.pathExtension.uppercased() != "RAF" { files[pairIndex] = url }
+                } else {
+                    files.append(url)
+                }
+                lastRun = (r.plan.kind, files)
+                lastRunID = r.started
+            }
+        }
         if shots[i].preview == nil, let full {
             shots[i].preview = full
             if autoReview, run == nil, reviewShotID == nil { review(id, autoClose: true) }
@@ -1435,9 +1585,9 @@ final class TetherSession: ObservableObject {
                 NSSound(named: "Glass")?.play()
                 if self.askToCoverLens(darks.frames) {
                     self.run = TetherRun(plan: darks)
-                    self.shared.stemPrefix = "GFX_DARK_"
+                    self.shared.naming.dark = true
                     outcome = await self.runner(cam, base: nil, bulb: darks.bulbSeconds).run(darks)
-                    self.shared.stemPrefix = "GFX_"
+                    self.shared.naming.dark = false
                 }
             }
             self.sequenceEnded(outcome)
@@ -1445,6 +1595,8 @@ final class TetherSession: ObservableObject {
     }
 
     private func askToCoverLens(_ frames: Int) -> Bool {
+        // A scripted run answers for itself; the lens is whatever it is.
+        if ProcessInfo.processInfo.environment["FUJI_TETHER_DRIVE"] != nil { return true }
         let alert = NSAlert()
         alert.messageText = "Cover the lens"
         alert.informativeText = "\(frames) dark frames follow at the same exposure."
@@ -1463,11 +1615,20 @@ final class TetherSession: ObservableObject {
         return (control, value, state.options)
     }
 
-    private func runner(_ cam: XSDKCamera, base: (control: XSDKControl, value: Int, options: [Int])?, bulb: Int = 0) -> FujiSequenceRunner {
+    /// The camera as it is now: after a reconnection it is a new session, and a
+    /// run that kept the old one would talk to nothing.
+    private func liveCamera() throws -> XSDKCamera {
+        guard let cam = camera else { throw TetherRunError(text: "Camera connection lost") }
+        return cam
+    }
+
+    private func runner(_ start: XSDKCamera, base: (control: XSDKControl, value: Int, options: [Int])?, bulb: Int = 0) -> FujiSequenceRunner {
         FujiSequenceRunner(
             prepare: { [weak self] frame in
+                guard let self else { return }
+                let cam = try await self.liveCamera()
                 if frame.focusMove != 0 {
-                    if let failure = await self?.moveFocus(cam, by: -frame.focusMove) { throw TetherRunError(text: failure) }
+                    if let failure = await self.moveFocus(cam, by: -frame.focusMove) { throw TetherRunError(text: failure) }
                     try? await Task.sleep(nanoseconds: 300_000_000)    // the lens settles
                 }
                 guard let base else { return }
@@ -1478,24 +1639,35 @@ final class TetherSession: ObservableObject {
                 try await Task.detached { try cam.whenReady { try base.control.write(cam, value) } }.value
             },
             shoot: { [weak self] in
-                await self?.markRelease()
-                if bulb > 0 {
-                    // The shutter stays open on the Mac's clock, then closes.
-                    try await Task.detached { try cam.whenReady { try cam.beginBulb() } }.value
-                    await self?.setBulbEnd(Date().addingTimeInterval(Double(bulb)))
-                    try? await Task.sleep(nanoseconds: UInt64(bulb) * 1_000_000_000)
-                    await self?.setBulbEnd(nil)
-                    try await Task.detached { try cam.endBulb() }.value
-                } else {
-                    try await Task.detached { try cam.whenReady { _ = try cam.release() } }.value
+                guard let self else { return }
+                let cam = try await self.liveCamera()
+                await self.markRelease()
+                do {
+                    if bulb > 0 {
+                        // The shutter stays open on the Mac's clock, then closes.
+                        try await Task.detached { try cam.whenReady { try cam.beginBulb() } }.value
+                        await self.setBulbEnd(Date().addingTimeInterval(Double(bulb)))
+                        try? await Task.sleep(nanoseconds: UInt64(bulb) * 1_000_000_000)
+                        await self.setBulbEnd(nil)
+                        try await Task.detached { try cam.endBulb() }.value
+                    } else {
+                        try await Task.detached { try cam.whenReady { _ = try cam.release() } }.value
+                    }
+                } catch {
+                    // The link dropped during the frame: the next check waits for
+                    // it to come back; this frame is the only one at risk.
+                    await self.setBulbEnd(nil)
+                    if let f = error as? FujiXSDK.Failure, f.isCommunication { return }
+                    throw error
                 }
             },
             arrived: { [weak self] in await self?.waitForArrival() ?? false },
             veto: { [weak self] in await self?.reasonToStop() },
             progress: { [weak self] done in await self?.setRunProgress(done) },
-            finish: {
+            finish: { [weak self] in
                 // The bracket leaves the camera where it found it.
-                if let base { try? await Task.detached { try cam.whenReady { try base.control.write(cam, base.value) } }.value }
+                guard let base, let cam = await self?.camera ?? Optional(start) else { return }
+                try? await Task.detached { try cam.whenReady { try base.control.write(cam, base.value) } }.value
             },
             now: { Date().timeIntervalSinceReferenceDate },
             sleep: { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) })
@@ -1512,8 +1684,14 @@ final class TetherSession: ObservableObject {
 
     private func setRunProgress(_ done: Int) { run?.done = done }
 
-    private func reasonToStop() -> String? {
-        if reconnectAttempt != nil { return "Camera connection lost" }
+    /// A loose cable in the middle of the night should not end the night: the
+    /// run waits up to a minute for the camera to come back, then carries on.
+    private func reasonToStop() async -> String? {
+        let deadline = Date().addingTimeInterval(60)
+        while reconnectAttempt != nil || camera == nil {
+            if Date() > deadline || Task.isCancelled { return "Camera connection lost" }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
         if (battery ?? 100) <= 3 { return "Battery almost empty" }
         return nil
     }
@@ -1527,14 +1705,38 @@ final class TetherSession: ObservableObject {
         let deadline = Date().addingTimeInterval(120 + exposure)
         while Date() < deadline, !Task.isCancelled {
             if completedShots > arrivalsAtRelease, transfer == nil, buffered == 0, Date().timeIntervalSince(lastArrival) > 1 { return true }
+            // Lost while the frame was on its way: it was taken and is on the
+            // card; the run goes on rather than throw the night away.
+            if reconnectAttempt != nil {
+                show("A frame may be on the card only", .warn)
+                return true
+            }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         return Task.isCancelled
     }
 
+    /// A run can last the night: the end is told where it will be seen.
+    private func notify(_ title: String, _ body: String) {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
+    }
+
     private func sequenceEnded(_ outcome: FujiSequenceRunner.Outcome) {
         run = nil
         runTask = nil
+        switch outcome {
+        case .finished(let n): notify("Sequence done", "\(n) frames")
+        case .stopped: break
+        case .failed(let n, let why): notify("Sequence stopped", "After \(n) frames: \(why)")
+        }
         switch outcome {
         case .finished(let n):
             show("Sequence done: \(n) frames", .ok)
@@ -1566,6 +1768,39 @@ final class TetherSession: ObservableObject {
         presets.append(FujiPreset(name: clean, values: values))
         presets.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         show("Preset \(clean) saved", .ok)
+    }
+
+    /// A recipe from the clipboard, as shared online: applied to the camera
+    /// and kept as a preset under its name.
+    func pasteRecipe() {
+        guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
+            show("Copy a recipe first", .info)
+            return
+        }
+        let recipe = FujiRecipe.parse(text)
+        guard !recipe.values.isEmpty else { show("No recipe settings in the clipboard", .warn); return }
+        let name = recipe.name.map { String($0.prefix(40)) } ?? "Recipe \(presets.count + 1)"
+        let preset = FujiPreset(name: name, values: recipe.values)
+        presets.removeAll { $0.name == name }
+        presets.append(preset)
+        apply(preset: preset)
+        if !recipe.unread.isEmpty {
+            show("\(name): skipped \(recipe.unread.map { $0.split(separator: ":").first.map(String.init) ?? $0 }.joined(separator: ", "))", .info)
+        }
+    }
+
+    /// The camera's look as recipe text, to keep or to share.
+    func copyRecipe() {
+        let values = controls.compactMapValues(\.value)
+        let text = FujiRecipe.text(name: "\(phaseName) recipe", values: values)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        show("Recipe copied", .ok)
+    }
+
+    private var phaseName: String {
+        if case .connected(let name) = phase { return name }
+        return "Camera"
     }
 
     func deletePreset(_ preset: FujiPreset) { presets.removeAll { $0 == preset } }
@@ -1663,6 +1898,7 @@ final class TetherSession: ObservableObject {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         saveFolder = url
         shared.folder = url
+        applyNaming()
         UserDefaults.standard.set(url, forKey: "tether.folder")
         reviewShotID = nil
         compareShotID = nil
@@ -1761,17 +1997,30 @@ final class TetherSession: ObservableObject {
     /// Measures the stars in the magnified patch a few times a second.
     private func startMeter() {
         meterTask?.cancel()
-        guard loupe || astro else { star = nil; return }
+        guard loupe || astro || scanCodes else { star = nil; sharpness = nil; return }
         meterTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, self.loupe || self.astro else { return }
                 if let frame = self.frame {
-                    let part = self.cameraZoomed ? 0.5 : 0.25
-                    let reading = await Task.detached { Self.measureStars(frame, part: part) }.value
-                    self.star = reading
-                    if let hfd = reading?.hfd {
-                        self.starHistory.append(hfd)
-                        if self.starHistory.count > 90 { self.starHistory.removeFirst() }
+                    if self.loupe || self.astro {
+                        let part = self.cameraZoomed ? 0.5 : 0.25
+                        let reading = await Task.detached { Self.measureStars(frame, part: part) }.value
+                        self.star = reading
+                        if let hfd = reading?.hfd {
+                            self.starHistory.append(hfd)
+                            if self.starHistory.count > 90 { self.starHistory.removeFirst() }
+                        } else {
+                            // No stars: an ordinary subject, measured by its detail.
+                            let value = await Task.detached { Self.measureContrast(frame, part: part) }.value
+                            self.sharpness = value
+                            if let value {
+                                self.sharpHistory.append(value)
+                                if self.sharpHistory.count > 90 { self.sharpHistory.removeFirst() }
+                            }
+                        }
+                    }
+                    if self.scanCodes, let payload = await Task.detached(operation: { TetherCodes.read(frame) }).value {
+                        self.codeRead(payload)
                     }
                 }
                 try? await Task.sleep(nanoseconds: 250_000_000)
@@ -1838,6 +2087,19 @@ final class TetherSession: ObservableObject {
     }
 
     /// The middle quarter of the frame, which is what the loupe shows.
+    private nonisolated static func measureContrast(_ image: NSImage, part: Double) -> Double? {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let side = Int(Double(min(cg.width, cg.height)) * part)
+        let crop = CGRect(x: (cg.width - side) / 2, y: (cg.height - side) / 2, width: side, height: side)
+        guard side > 16, let patch = cg.cropping(to: crop),
+              let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        ctx.draw(patch, in: CGRect(x: 0, y: 0, width: side, height: side))
+        guard let data = ctx.data else { return nil }
+        let bytes = data.bindMemory(to: UInt8.self, capacity: side * side)
+        return FujiStarFocus.contrast(gray: (0..<(side * side)).map { Float(bytes[$0]) / 255 }, width: side, height: side)
+    }
+
     private nonisolated static func measureStars(_ image: NSImage, part: Double = 0.25) -> FujiStarFocus.Reading? {
         guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         let side = Int(Double(min(cg.width, cg.height)) * part)
@@ -1902,6 +2164,242 @@ final class TetherSession: ObservableObject {
     func stopStarFocus() { scanTask?.cancel() }
 
     // MARK: Shooting
+
+    var namingTemplate: String { naming == .time ? "GFX_{date}_{time}" : "{name}_{n}" }
+
+    private var namingName: String {
+        if naming == .code, let code { return code }
+        return FujiShotFiles.sessionFolderName(saveFolder.lastPathComponent).replacingOccurrences(of: " ", with: "_")
+    }
+
+    /// The session's name is its folder's; the count resumes from the files there.
+    func applyNaming() {
+        let name = namingName
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: saveFolder.path)) ?? []
+        let number = FujiShotFiles.nextNumber(after: files, template: namingTemplate, name: name)
+        shared.naming = (namingTemplate, name, number, false)
+    }
+
+    /// What the next file will be called, for the panel.
+    var nextName: String {
+        let n = shared.naming
+        return FujiShotFiles.stem(n.template, name: n.name, number: n.number, date: Date())
+    }
+
+    func chooseBackupFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Back up here"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard url.standardizedFileURL != saveFolder.standardizedFileURL else {
+            show("The backup must be a different folder", .warn)
+            return
+        }
+        setBackup(url)
+    }
+
+    func setBackup(_ url: URL?) {
+        backupFolder = url
+        backupProblem = nil
+        shared.backup = url
+        UserDefaults.standard.set(url, forKey: "tether.backup")
+    }
+
+    private func backupFailed(_ file: String) {
+        backupProblem = file
+        show("Backup copy failed: \(file)", .error)
+    }
+
+    /// The camera's MF assist peaking does not reach the stream, so the app
+    /// draws it: in the camera's colour and level, and on whenever the camera
+    /// would show it, in manual focus.
+    func refreshEffects() {
+        let camera = controls["mfassist"]?.value.flatMap(XSDKValues.peaking)
+        var e = TetherEffects()
+        e.peaking = overlays.contains(.peaking) || (camera != nil && isManualFocus)
+        e.zebra = overlays.contains(.zebra)
+        e.shadow = overlays.contains(.shadowZebra)
+        if let camera {
+            e.peakColor = [CIColor(red: 1, green: 1, blue: 1), CIColor(red: 1, green: 0.15, blue: 0.1),
+                           CIColor(red: 0.2, green: 0.45, blue: 1), CIColor(red: 1, green: 0.9, blue: 0.1)][camera.color]
+            e.peakHigh = camera.high
+        }
+        shared.effects = e
+    }
+
+    @Published var grid: TetherGrid {
+        didSet { UserDefaults.standard.set(grid.rawValue, forKey: "tether.grid") }
+    }
+    @Published var gridColor: TetherGridColor {
+        didSet { UserDefaults.standard.set(gridColor.rawValue, forKey: "tether.gridColor") }
+    }
+
+    /// A shape of one's own, such as the body's custom ratio, typed as W:H.
+    func chooseCustomCrop() {
+        let alert = NSAlert()
+        alert.messageText = "Custom crop"
+        alert.informativeText = "Width and height, for example 2.39 and 1, or 6 and 7."
+        let w = NSTextField(frame: CGRect(x: 0, y: 0, width: 70, height: 24))
+        let h = NSTextField(frame: CGRect(x: 90, y: 0, width: 70, height: 24))
+        let colon = NSTextField(labelWithString: ":")
+        colon.frame = CGRect(x: 76, y: 2, width: 10, height: 20)
+        let shape = TetherCropMask.customShape
+        w.stringValue = String(shape.w)
+        h.stringValue = String(shape.h)
+        let box = NSView(frame: CGRect(x: 0, y: 0, width: 160, height: 24))
+        [w, colon, h].forEach(box.addSubview)
+        alert.accessoryView = box
+        alert.addButton(withTitle: "Use")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn,
+              let width = Double(w.stringValue.replacingOccurrences(of: ",", with: ".")),
+              let height = Double(h.stringValue.replacingOccurrences(of: ",", with: ".")),
+              width > 0, height > 0, width / height < 10, height / width < 10 else { return }
+        TetherCropMask.customShape = (width, height)
+        cropMask = .off
+        cropMask = .custom
+    }
+
+    // MARK: Made from many
+
+    /// The last interval run as a movie, beside the pictures.
+    func makeTimelapse(fps: Int = 24) {
+        guard making == nil else { return }
+        let files: [URL]
+        if let last = lastRun, last.kind == .interval, last.files.count > 1 {
+            files = last.files
+        } else {
+            guard let chosen = choosePictures("Pictures for the movie, in name order") else { return }
+            files = chosen
+        }
+        let out = saveFolder.appendingPathComponent("Timelapse \(Self.madeStamp()).mov")
+        make("Movie", files) { files, progress in
+            try FujiMake.timelapse(files, to: out, fps: fps, progress: progress)
+            return out
+        } done: { [weak self] url in
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            self?.show("Movie of \(files.count) frames saved", .ok)
+        }
+    }
+
+    /// The last focus stack merged into one picture, added to the filmstrip.
+    func mergeFocusStack() {
+        guard making == nil else { return }
+        let files: [URL]
+        if let last = lastRun, last.kind == .focus, last.files.count > 1 {
+            files = last.files
+        } else {
+            guard let chosen = choosePictures("Frames of one focus stack") else { return }
+            files = chosen
+        }
+        let out = saveFolder.appendingPathComponent("Stack \(Self.madeStamp()).jpg")
+        make("Focus stack", files) { files, progress in
+            try FujiMake.write(try FujiMake.focusStack(files, progress: progress), to: out)
+            return out
+        } done: { [weak self] url in
+            guard let self else { return }
+            self.shots.insert(TetherShot(id: UUID(), preview: TetherImages.thumbnail(url, side: 1600), files: [url]), at: 0)
+            self.review(self.shots[0].id)
+            self.show("Stack of \(files.count) frames saved", .ok)
+        }
+    }
+
+    /// The last exposure bracket as one picture, added to the filmstrip.
+    func mergeExposures() {
+        guard making == nil else { return }
+        let files: [URL]
+        if let last = lastRun, last.kind == .exposure, last.files.count > 1 {
+            files = last.files
+        } else {
+            guard let chosen = choosePictures("Frames of one exposure bracket") else { return }
+            files = chosen
+        }
+        let out = saveFolder.appendingPathComponent("Merged \(Self.madeStamp()).jpg")
+        make("Exposure merge", files) { files, progress in
+            try FujiMake.write(try FujiMake.fuseExposures(files, progress: progress), to: out)
+            return out
+        } done: { [weak self] url in
+            guard let self else { return }
+            self.shots.insert(TetherShot(id: UUID(), preview: TetherImages.thumbnail(url, side: 1600), files: [url]), at: 0)
+            self.review(self.shots[0].id)
+            self.show("\(files.count) exposures merged", .ok)
+        }
+    }
+
+    private func make(_ title: String, _ files: [URL], work: @escaping @Sendable ([URL], (Double) -> Void) throws -> URL,
+                      done: @escaping (URL) -> Void) {
+        making = (title, 0)
+        Task.detached { [weak self] in
+            let result = Result { try work(files) { p in Task { @MainActor in self?.making = (title, p) } } }
+            await MainActor.run {
+                self?.making = nil
+                switch result {
+                case .success(let url): done(url)
+                case .failure(let error): self?.show("\(title): \(error.localizedDescription)", .error)
+                }
+            }
+        }
+    }
+
+    private func choosePictures(_ prompt: String) -> [URL]? {
+        let panel = NSOpenPanel()
+        panel.message = prompt
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.directoryURL = saveFolder
+        guard panel.runModal() == .OK, panel.urls.count > 1 else { return nil }
+        return panel.urls.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private static func madeStamp() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        return f.string(from: Date())
+    }
+
+    // MARK: Session metadata, overlays, codes, client view, remote
+
+    /// Keywords, caption and copyright beside every new picture, where
+    /// Lightroom and Capture One pick them up on import.
+    private func writeSessionMetadata(for url: URL) {
+        let words = keywords.split(separator: ",").map(String.init)
+        guard !words.isEmpty || !caption.isEmpty || !copyright.isEmpty else { return }
+        let sidecar = url.deletingPathExtension().appendingPathExtension("xmp")
+        guard !FileManager.default.fileExists(atPath: sidecar.path) else { return }
+        try? FujiShotSidecar.fresh(rating: 0, keywords: words, caption: caption, copyright: copyright)
+            .write(to: sidecar, atomically: true, encoding: .utf8)
+    }
+
+    func chooseOverlayFile() {
+        let panel = NSOpenPanel()
+        panel.message = "A layout or reference picture; PNG keeps its transparency"
+        panel.allowedContentTypes = [.image]
+        guard panel.runModal() == .OK, let url = panel.url, let image = NSImage(contentsOf: url) else { return }
+        overlayFile = image
+        ghostShotID = nil
+        if ghostOpacity < 0.3 { ghostOpacity = 0.6 }
+    }
+
+    func clearOverlay() {
+        overlayFile = nil
+        ghostShotID = nil
+    }
+
+    /// The picture laid over the liveview, from a file or from a shot.
+    var overlayImage: NSImage? {
+        overlayFile ?? ghostShotID.flatMap { id in shots.first { $0.id == id }?.preview }
+    }
+
+    private func codeRead(_ payload: String) {
+        let clean = FujiShotFiles.sessionFolderName(payload).replacingOccurrences(of: " ", with: "_")
+        guard !clean.isEmpty, clean != code else { return }
+        code = clean
+        if naming != .code { naming = .code } else { applyNaming() }
+        NSSound(named: "Tink")?.play()
+        show("Code \(clean): next shots are named for it", .ok)
+    }
 
     func togglePin(_ id: String) {
         if let i = pinned.firstIndex(of: id) { pinned.remove(at: i) } else { pinned.append(id) }
@@ -2055,7 +2553,7 @@ extension TetherSession {
             : scene == .hotspotFailed ? .failed("macOS refused host AP mode.") : .ready
         let up = status == .ready
         let s = TetherSession(hotspot: TetherHotspot(demo: (status, up ? "GFX Tether" : nil, up ? "192.168.77.1" : nil)))
-        s.overlays = [.histogram]
+        s.overlays = [.histogram, .grid]
         s.cropMask = .off
         switch scene {
         case .connect, .hotspotStarting, .hotspotFailed: return s

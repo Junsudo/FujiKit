@@ -158,6 +158,15 @@ public enum XSDKValues {
         return [1: "Standard", 2: "Split image B&W", 3: "Split image color", 12: "Microprism"][v] ?? "\(v)"
     }
 
+    /// The camera's MF assist peaking as colour and level: 0 white, 1 red,
+    /// 2 blue, 3 yellow. Nil when the assist is not peaking. The meter
+    /// combinations (0x1000 and up) carry the same peaking underneath.
+    public static func peaking(_ v: Int) -> (color: Int, high: Bool)? {
+        let p = v >= 0x1000 ? v - 0x1000 : v
+        guard (4...11).contains(p) else { return nil }
+        return ((p - 4) / 2, p % 2 == 1)
+    }
+
     public static func imageFormatLabel(_ v: Int) -> String { [7: "JPEG", 18: "HEIF"][v] ?? "\(v)" }
     public static func rawDepthLabel(_ v: Int) -> String { [1: "14-bit", 2: "16-bit"][v] ?? "\(v)" }
     public static func wideDRLabel(_ v: Int) -> String {

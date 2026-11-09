@@ -1,0 +1,15 @@
+# Astro mode on and off; the AF lamp and focus mode must come back.
+wait 8
+show afilluminator
+state
+astro on
+wait 5
+state
+snap 03-astro.png
+savestar
+wait 1
+astro off
+wait 4
+show afilluminator
+state
+quit

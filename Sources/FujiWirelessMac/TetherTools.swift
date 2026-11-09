@@ -152,7 +152,11 @@ struct TetherRunPill: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if let run = tether.run {
+            if let making = tether.making {
+                ProgressView().controlSize(.small)
+                Text(making.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(TetherTheme.text)
+                ProgressView(value: making.done).progressViewStyle(.linear).tint(TetherTheme.accent).frame(width: 120)
+            } else if let run = tether.run {
                 Text(title(run)).font(.system(size: 12, weight: .semibold)).foregroundStyle(TetherTheme.text)
                 ProgressView(value: Double(run.done), total: Double(max(1, run.total)))
                     .progressViewStyle(.linear).tint(TetherTheme.accent).frame(width: 120)
@@ -291,6 +295,26 @@ struct TetherSequencePanel: View {
                     .font(.system(size: 10)).foregroundStyle(TetherTheme.text3)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if tether.run == nil, let last = tether.lastRun, last.files.count > 1 {
+                // What the run was for: a movie of an interval, a stack of focus frames.
+                Button {
+                    switch last.kind {
+                    case .interval: tether.makeTimelapse()
+                    case .focus: tether.mergeFocusStack()
+                    case .exposure: tether.mergeExposures()
+                    }
+                } label: {
+                    Text(last.kind == .interval ? "Make Movie of \(last.files.count) Frames"
+                         : last.kind == .focus ? "Merge \(last.files.count) Focus Frames" : "Merge \(last.files.count) Exposures")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(TetherTheme.text)
+                        .frame(maxWidth: .infinity).frame(height: 28)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(TetherTheme.control))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(tether.making != nil)
+                .padding(.top, 6)
+            }
             Button {
                 if tether.run == nil { tether.startSequence() } else { tether.stopSequence() }
             } label: {
@@ -328,6 +352,15 @@ struct TetherPresetsPanel: View {
                 }
                 .frame(height: 24)
             }
+            HStack(spacing: 12) {
+                Button("Paste Recipe") { tether.pasteRecipe() }
+                Button("Copy as Recipe") { tether.copyRecipe() }
+                Spacer()
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 11, weight: .medium)).foregroundStyle(TetherTheme.accent)
+            .disabled(tether.isBlocked)
+            .frame(height: 22)
             HStack(spacing: 6) {
                 TextField("Save current settings as", text: $name)
                     .textFieldStyle(.plain)
@@ -417,6 +450,23 @@ enum TetherDrive {
                 case "nudge": tether.nudgeFocus(steps: Int(w[1]) ?? 1)
                 case "af": tether.autofocus()
                 case "tap": tether.focus(atX: Double(w[1]) ?? 0.5, y: Double(w[2]) ?? 0.5)
+                case "astro": tether.setAstro(w[1] == "on")
+                case "loupe": tether.setLoupe(w[1] == "on")
+                case "starfind": tether.findStarFocus()
+                case "savestar": tether.saveStarFocus()
+                case "gostar": tether.goToStarFocus()
+                case "slider": tether.setFocus(scale: Double(w[1]) ?? 0.5)
+                case "movie": tether.setMovie(w[1] == "on")
+                case "rec": tether.toggleRecording()
+                case "bulbplan":
+                    let n = (w.count > 2 ? w[2] : "").split(separator: " ").compactMap { Int($0) }
+                    tether.plan.kind = .interval
+                    tether.plan.frames = Int(w[1]) ?? 2
+                    tether.plan.bulbSeconds = n.first ?? 5
+                    tether.plan.darkFrames = n.count > 1 ? n[1] : 0
+                    tether.plan.seconds = 1
+                case "until-scan":
+                    while tether.scanning != nil { await wait(0.2) }
                 case "lock": tether.toggle(w[1] == "ae" ? .exposure : w[1] == "af" ? .focus : .whiteBalance)
                 case "set":
                     guard let control, let state = tether.controls[control.id],
@@ -439,11 +489,12 @@ enum TetherDrive {
                     while tether.run != nil || tether.transfer != nil { await wait(0.1) }
                 case "state":
                     let c = tether.controls
-                    say("state frame \(tether.frameSize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "-") afBox \(tether.afBox.map { "\($0.h),\($0.v)" } ?? "-") phase \(tether.phase) fps \(Int(tether.fps)) battery \(tether.battery ?? -1) card \(tether.cardSpace ?? "-") mac \(tether.macSpace ?? "-") shutter \(c["shutter"]?.value ?? 0) ae \(c["ae"]?.value ?? 0) ap \(c["aperture"]?.value ?? 0) ev \(c["ev"]?.value ?? 0) focusmode \(c["focus"]?.value ?? 0) pos \(tether.focusPosition ?? -1) scale \(tether.focusScale?.current ?? -1) locks \(String(describing: tether.locks)) shots \(tether.shots.count) files \(tether.shots.first?.files.map(\.lastPathComponent) ?? []) preview \(tether.shots.first?.preview != nil) banner \(tether.banner?.text ?? "-")")
+                    say("state mode \(tether.cameraMode.map { String($0, radix: 16) } ?? "-") rec \(tether.recording.map { "\($0)" } ?? "-") \(tether.recordSeconds ?? -1)s astro \(tether.astro) loupe \(tether.loupe) zoom \(tether.controls["livezoom"]?.value ?? -1) afmode \(tether.controls["afmode"]?.value.map { String($0, radix: 16) } ?? "-") star \(tether.star.map { String(format: "%.1f/%d", $0.hfd, $0.stars) } ?? "-") starFocus \(tether.starFocus ?? -1) | frame \(tether.frameSize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "-") afBox \(tether.afBox.map { "\($0.h),\($0.v)" } ?? "-") phase \(tether.phase) fps \(Int(tether.fps)) battery \(tether.battery ?? -1) card \(tether.cardSpace ?? "-") mac \(tether.macSpace ?? "-") shutter \(c["shutter"]?.value ?? 0) ae \(c["ae"]?.value ?? 0) ap \(c["aperture"]?.value ?? 0) ev \(c["ev"]?.value ?? 0) focusmode \(c["focus"]?.value ?? 0) pos \(tether.focusPosition ?? -1) scale \(tether.focusScale?.current ?? -1) locks \(String(describing: tether.locks)) shots \(tether.shots.count) files \(tether.shots.first?.files.map(\.lastPathComponent) ?? []) preview \(tether.shots.first?.preview != nil) banner \(tether.banner?.text ?? "-")")
                 case "snap":
                     let task = Process()
                     task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                    task.arguments = ["-x", "-o", "-l", "\(NSApplication.shared.windows.first { $0.isVisible }?.windowNumber ?? 0)", w[1]]
+                    let target = w[1].hasPrefix("/") ? w[1] : URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(w[1]).path
+                    task.arguments = ["-x", "-o", "-l", "\(NSApplication.shared.windows.first { $0.isVisible }?.windowNumber ?? 0)", target]
                     try? task.run()
                     task.waitUntilExit()
                 case "click":
@@ -464,5 +515,75 @@ enum TetherDrive {
                 say("did \(line)")
             }
         }
+    }
+}
+
+/// Frames counted and how long each took to reach the screen.
+final class TetherMetrics: @unchecked Sendable {
+    static let logURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/FujiWireless/liveview.log")
+
+    private let lock = NSLock()
+    private var frames = 0
+    private var delays: [Double] = []
+
+    func frame() { lock.lock(); frames += 1; lock.unlock() }
+    func shown(_ ms: Double) { lock.lock(); delays.append(ms); lock.unlock() }
+
+    func take() -> (frames: Int, p50: Double, p95: Double) {
+        lock.lock(); defer { frames = 0; delays = []; lock.unlock() }
+        let sorted = delays.sorted()
+        func at(_ q: Double) -> Double { sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * q))] }
+        return (frames, at(0.5), at(0.95))
+    }
+}
+
+/// Every key the window answers to, on one sheet. ⌘/ opens it.
+@MainActor
+enum TetherShortcuts {
+    static let groups: [(String, [(String, String)])] = [
+        ("Shooting", [("⌘K", "Take a picture, or record in movie mode"), ("⌘⇧K", "Autofocus"),
+                      ("⌥← ⌥→", "Choose a dial"), ("⌥↑ ⌥↓", "Change the chosen dial"),
+                      ("⌘⇧R", "Start or stop a sequence"), ("⌘= ⌘−", "Liveview zoom")]),
+        ("Focus", [("[ ]", "Nearer, farther by the smallest step"), ("⇧[ ⇧]", "Ten steps"),
+                   ("Scroll", "Turn focus over the picture"), ("Click", "Move the AF frame there"),
+                   ("⌘⇧A", "Astro mode")]),
+        ("Shots", [("← →", "Previous, next; → from liveview opens the newest"), ("0 to 5", "Stars"),
+                   ("X", "Reject"), ("C", "Hold for comparing"), ("⌘⌫", "Move to Trash"), ("Esc", "Back to liveview")]),
+        ("Session", [("⌘⇧N", "New session folder"), ("⌘⇧O", "Open the save folder"), ("⌘⇧D", "Disconnect"),
+                     ("⌘/", "This sheet")]),
+    ]
+
+    private static var panel: NSPanel?
+
+    static func show() {
+        if let panel { panel.makeKeyAndOrderFront(nil); return }
+        let view = VStack(alignment: .leading, spacing: 16) {
+            ForEach(groups, id: \.0) { title, keys in
+                VStack(alignment: .leading, spacing: 6) {
+                    TetherTheme.caption(title)
+                    ForEach(keys, id: \.0) { key, what in
+                        HStack(spacing: 12) {
+                            Text(key).font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
+                                .foregroundStyle(TetherTheme.text).frame(width: 74, alignment: .leading)
+                            Text(what).font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(22)
+        .frame(width: 420, alignment: .leading)
+        .background(TetherTheme.panel)
+        .preferredColorScheme(.dark)
+        let host = NSHostingView(rootView: view)
+        let p = NSPanel(contentRect: CGRect(origin: .zero, size: host.fittingSize),
+                        styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
+        p.title = "Keyboard Shortcuts"
+        p.contentView = host
+        p.isReleasedWhenClosed = false
+        p.center()
+        panel = p
+        p.makeKeyAndOrderFront(nil)
     }
 }

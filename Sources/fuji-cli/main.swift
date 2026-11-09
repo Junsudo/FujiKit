@@ -405,6 +405,7 @@ func runScript(_ cam: XSDKCamera, path: String) {
                     let at = (try? cam.focusPosition()) ?? -1
                     say("pos \(at) scale \(cam.focusScale().map { String(format: "%.4f", $0.current) } ?? "-")")
                 }
+            case "cropframe": say("crop frame \(String(describing: cam.cropFrame()))")
             case "limits": say("area limits \(String(describing: cam.focusAreaLimits()))")
             case "area":
                 if w.count > 1 {

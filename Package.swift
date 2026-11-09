@@ -12,15 +12,17 @@ let package = Package(
     ],
     targets: [
         .target(name: "FujiPTP"),
+        // Pictures made from many: timelapse movies, focus stacks, star stacks.
+        .target(name: "FujiMake"),
         // Run-time bridge to the FUJIFILM Camera Control SDK in Vendor/.
         .target(name: "CFujiXSDK"),
         .target(name: "FujiXSDK", dependencies: ["CFujiXSDK", "FujiPTP"]),
         .executableTarget(
             name: "FujiWirelessMac",
-            dependencies: ["FujiPTP", "FujiXSDK"]),
+            dependencies: ["FujiPTP", "FujiXSDK", "FujiMake"]),
         .executableTarget(
             name: "fuji-unit-test",
-            dependencies: ["FujiPTP", "CFujiXSDK", "FujiXSDK"]),
+            dependencies: ["FujiPTP", "CFujiXSDK", "FujiXSDK", "FujiMake"]),
         .executableTarget(
             name: "fuji-cli",
             dependencies: ["FujiPTP", "FujiXSDK"]),

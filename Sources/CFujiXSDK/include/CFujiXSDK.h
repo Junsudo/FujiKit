@@ -147,6 +147,7 @@ long fx_get_kelvin(void *handle, long *value);
 long fx_set_kelvin(void *handle, long value);
 long fx_set_comment(void *handle, const char *text);
 long fx_power_off(void *handle);
+long fx_crop_frame(void *handle, long out[8]);
 long fx_get_mode(void *handle, long *mode);
 long fx_set_mode(void *handle, long mode);
 long fx_cap_mode(void *handle, long *count, long *modes);

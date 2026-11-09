@@ -51,6 +51,20 @@ public enum FujiStarFocus {
         return Reading(hfd: hfds.reduce(0, +) / Double(hfds.count), peak: brightest, stars: hfds.count)
     }
 
+    /// Sharpness of any subject: the mean size of the Laplacian over the patch.
+    /// Higher is sharper; the number only means something against itself.
+    public static func contrast(gray: [Float], width: Int, height: Int) -> Double {
+        guard width > 2, height > 2, gray.count == width * height else { return 0 }
+        var total = 0.0
+        for y in 1..<(height - 1) {
+            for x in 1..<(width - 1) {
+                let i = y * width + x
+                total += Double(abs(4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - width] - gray[i + width]))
+            }
+        }
+        return 1000 * total / Double((width - 2) * (height - 2))
+    }
+
     /// The position where the measured size bottoms out: a parabola through the
     /// lowest point and its neighbours, or the lowest point itself.
     public static func best(_ samples: [(position: Int, hfd: Double)]) -> Int? {
