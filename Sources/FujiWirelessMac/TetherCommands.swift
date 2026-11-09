@@ -12,11 +12,11 @@ struct TetherCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
         CommandMenu("Camera") {
-            Button("Take Picture") { tether.shoot() }
-                .keyboardShortcut(.return, modifiers: [.command])
+            Button(tether.isMovie ? (tether.recording == .recording ? "Stop Recording" : "Record") : "Take Picture") { tether.shoot() }
+                .keyboardShortcut("k", modifiers: [.command])
                 .disabled(!isConnected || tether.isShooting || tether.isBlocked)
             Button("Autofocus") { tether.autofocus() }
-                .keyboardShortcut("f", modifiers: [.command])
+                .keyboardShortcut("k", modifiers: [.command, .shift])
                 .disabled(!isConnected || tether.isFocusing || tether.isBlocked)
             Button("Focus Nearer") { tether.nudgeFocus(steps: 2) }
                 .keyboardShortcut("[", modifiers: [.command])
@@ -31,6 +31,10 @@ struct TetherCommands: Commands {
             .keyboardShortcut("r", modifiers: [.command, .shift])
             .disabled(!isConnected)
             Button("Measure White Balance") { tether.measureWhiteBalance() }.disabled(!isConnected)
+            Divider()
+            Button("Find Star Focus") { tether.findStarFocus() }.disabled(!isConnected)
+            Button("Save Star Focus") { tether.saveStarFocus() }.disabled(!isConnected)
+            Button("Go to Star Focus") { tether.goToStarFocus() }.disabled(!isConnected || tether.starFocus == nil)
             Divider()
             Button("Disconnect") { tether.disconnect() }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
@@ -60,6 +64,9 @@ struct TetherCommands: Commands {
                     }))
             }
             Toggle("Show Each Shot After Taking It", isOn: $tether.autoReview)
+            Toggle("Astro Mode", isOn: Binding(get: { tether.astro }, set: { tether.setAstro($0) }))
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+            Toggle("Magnify and Measure Stars", isOn: Binding(get: { tether.loupe }, set: { tether.setLoupe($0) }))
             Divider()
             Button("Zoom Liveview In") { tether.stepZoom(1) }
                 .keyboardShortcut("=", modifiers: [.command])

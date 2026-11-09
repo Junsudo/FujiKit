@@ -229,3 +229,24 @@ long fx_force_shoot(void *h) {
     if (!f) f = (long (*)(void *, long))dlsym(lib, "XSDK_SetForceMode");
     return f ? f(h, 1L) : -1;    // XSDK_FORCESHOOTSTANDBY_SHOOT
 }
+
+// Camera mode, movie recording, and the movie exposure calls. Plain entry
+// points, looked up when first used; -1 when this SDK build lacks one.
+typedef long (*f_l)(void *, long);
+typedef long (*f_pl)(void *, long *);
+typedef long (*f_ppl)(void *, long *, long *);
+typedef long (*f_ll)(void *, long long);
+typedef long (*f_pll)(void *, long long *);
+typedef long (*f_plpll)(void *, long *, long long *);
+#define OPT(type, name) static type f; if (!f) f = (type)dlsym(lib, name); if (!f) return -1
+long fx_get_mode(void *h, long *mode) { OPT(f_pl, "XSDK_GetMode"); return f(h, mode); }
+long fx_set_mode(void *h, long mode) { OPT(f_l, "XSDK_SetMode"); return f(h, mode); }
+long fx_cap_mode(void *h, long *n, long *l) { OPT(f_ppl, "XSDK_CapMode"); return f(h, n, l); }
+long fx_rec_status(void *h, long *v) { OPT(f_pl, "XSDK_GetRecordingStatus"); return f(h, v); }
+long fx_movie_get_l(const char *name, void *h, long *v) { long (*f)(void *, long *) = (long (*)(void *, long *))dlsym(lib, name); return f ? f(h, v) : -1; }
+long fx_movie_set_l(const char *name, void *h, long v) { long (*f)(void *, long) = (long (*)(void *, long))dlsym(lib, name); return f ? f(h, v) : -1; }
+long fx_movie_cap_l(const char *name, void *h, long *n, long *l) { long (*f)(void *, long *, long *) = (long (*)(void *, long *, long *))dlsym(lib, name); return f ? f(h, n, l) : -1; }
+long fx_movie_get_shutter(void *h, long long *v) { OPT(f_pll, "XSDK_GetMovieShutterSpeed"); return f(h, v); }
+long fx_movie_set_shutter(void *h, long long v) { OPT(f_ll, "XSDK_SetMovieShutterSpeed"); return f(h, v); }
+long fx_movie_cap_shutter(void *h, long *n, long long *l) { OPT(f_plpll, "XSDK_CapMovieShutterSpeed"); return f(h, n, l); }
+long fx_get_hms(void *h, long code, long *hh, long *mm, long *ss) { return p_get(h, code, 3L, hh, mm, ss); }

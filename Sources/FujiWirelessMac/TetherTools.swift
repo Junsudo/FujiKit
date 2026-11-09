@@ -42,7 +42,9 @@ struct TetherKeys: NSViewRepresentable {
         coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak view] event in
             guard let window = view?.window, event.window === window, window.isKeyWindow,
                   !(window.firstResponder is NSText),
-                  event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
+                  event.modifierFlags.intersection([.control]).isEmpty,
+                  // ⌘ belongs to the menus, except ⌘⌫, which the menus do not have.
+                  !event.modifierFlags.contains(.command) || [51, 117].contains(event.keyCode) else { return event }
             return coordinator.handle(event) ? nil : event
         }
         return view
@@ -155,6 +157,11 @@ struct TetherRunPill: View {
                 ProgressView(value: Double(run.done), total: Double(max(1, run.total)))
                     .progressViewStyle(.linear).tint(TetherTheme.accent).frame(width: 120)
                 Text("\(run.done) / \(run.total)").font(.system(size: 12)).monospacedDigit().foregroundStyle(TetherTheme.text2)
+                if let end = tether.sequenceBulbEnds {
+                    Image(systemName: "timer").font(.system(size: 11)).foregroundStyle(TetherTheme.accent)
+                    Text(timerInterval: Date()...max(Date(), end), countsDown: true)
+                        .font(.system(size: 12)).monospacedDigit().foregroundStyle(TetherTheme.text2)
+                }
                 stop { tether.stopSequence() }
             } else if let end = tether.bulbEnds {
                 Image(systemName: "timer").font(.system(size: 12)).foregroundStyle(TetherTheme.accent)
@@ -220,8 +227,17 @@ struct TetherSequencePanel: View {
 
     private var duration: String? {
         guard tether.plan.kind == .interval else { return nil }
-        let total = (tether.plan.frames - 1) * tether.plan.seconds
+        let total = (tether.plan.frames - 1) * tether.plan.period + tether.plan.bulbSeconds
+            + tether.plan.darkFrames * (tether.plan.bulbSeconds + 3)
         return "About \(total / 3600 > 0 ? "\(total / 3600) h " : "")\(total % 3600 / 60) min \(total % 60) s"
+    }
+
+    /// 0 (off), then 5 s steps to a minute, 15 s to five, a minute after that.
+    static func bulbStep(_ now: Int, _ direction: Int) -> Int {
+        let ladder = [0] + Array(stride(from: 5, through: 60, by: 5)) + Array(stride(from: 75, through: 300, by: 15))
+            + Array(stride(from: 360, through: 1800, by: 60))
+        let i = ladder.firstIndex { $0 >= now } ?? ladder.count - 1
+        return ladder[min(ladder.count - 1, max(0, i + direction))]
     }
 
     private func clock(_ s: Int) -> String { s < 60 ? "\(s) s" : "\(s / 60) min\(s % 60 == 0 ? "" : " \(s % 60) s")" }
@@ -252,6 +268,13 @@ struct TetherSequencePanel: View {
                 TetherStepperRow(name: "Every", shown: clock(tether.plan.seconds),
                                  down: { tether.plan.seconds = max(2, tether.plan.seconds - (tether.plan.seconds > 60 ? 30 : tether.plan.seconds > 10 ? 5 : 1)) },
                                  up: { tether.plan.seconds = min(3600, tether.plan.seconds + (tether.plan.seconds >= 60 ? 30 : tether.plan.seconds >= 10 ? 5 : 1)) })
+                // Long exposures for the night sky, held open by the app.
+                TetherStepperRow(name: "Bulb", shown: tether.plan.bulbSeconds == 0 ? "Off" : clock(tether.plan.bulbSeconds),
+                                 down: { tether.plan.bulbSeconds = Self.bulbStep(tether.plan.bulbSeconds, -1) },
+                                 up: { tether.plan.bulbSeconds = Self.bulbStep(tether.plan.bulbSeconds, 1) })
+                TetherStepperRow(name: "Dark frames", shown: tether.plan.darkFrames == 0 ? "Off" : "\(tether.plan.darkFrames)",
+                                 down: { tether.plan.darkFrames = max(0, tether.plan.darkFrames - 1) },
+                                 up: { tether.plan.darkFrames = min(50, tether.plan.darkFrames + 1) })
             case .exposure:
                 TetherStepperRow(name: "Step", shown: XSDKValues.evLabel(tether.plan.evThirds * 10) + " EV",
                                  down: { tether.plan.evThirds = max(1, tether.plan.evThirds - 1) },

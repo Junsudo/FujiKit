@@ -12,13 +12,42 @@ public struct FujiSequencePlan: Equatable, Codable, Sendable {
     public var evThirds: Int
     /// Focus steps between frames, positive towards infinity. Focus only.
     public var focusStep: Int
+    /// Bulb exposure per frame in seconds; 0 uses the camera's shutter. Interval only.
+    public var bulbSeconds: Int
+    /// Frames with the lens covered after the run, at the same exposure.
+    public var darkFrames: Int
 
-    public init(kind: Kind = .interval, frames: Int = 10, seconds: Int = 10, evThirds: Int = 3, focusStep: Int = 4) {
+    public init(kind: Kind = .interval, frames: Int = 10, seconds: Int = 10, evThirds: Int = 3, focusStep: Int = 4,
+                bulbSeconds: Int = 0, darkFrames: Int = 0) {
         self.kind = kind
         self.frames = frames
         self.seconds = seconds
         self.evThirds = evThirds
         self.focusStep = focusStep
+        self.bulbSeconds = bulbSeconds
+        self.darkFrames = darkFrames
+    }
+
+    // Plans saved before bulb and darks existed still load.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        frames = try c.decode(Int.self, forKey: .frames)
+        seconds = try c.decode(Int.self, forKey: .seconds)
+        evThirds = try c.decode(Int.self, forKey: .evThirds)
+        focusStep = try c.decode(Int.self, forKey: .focusStep)
+        bulbSeconds = try c.decodeIfPresent(Int.self, forKey: .bulbSeconds) ?? 0
+        darkFrames = try c.decodeIfPresent(Int.self, forKey: .darkFrames) ?? 0
+    }
+
+    /// From one frame's start to the next: a bulb frame needs its exposure and
+    /// a moment to write before the next can begin.
+    public var period: Int { bulbSeconds > 0 ? max(seconds, bulbSeconds + 3) : max(1, seconds) }
+
+    /// The darks: as many frames, same exposure, back to back.
+    public var darks: FujiSequencePlan? {
+        guard kind == .interval, darkFrames > 0 else { return nil }
+        return FujiSequencePlan(kind: .interval, frames: darkFrames, seconds: 1, bulbSeconds: bulbSeconds)
     }
 
     public struct Frame: Equatable, Sendable {
@@ -36,7 +65,7 @@ public struct FujiSequencePlan: Equatable, Codable, Sendable {
         return (0..<count).map { i in
             switch kind {
             case .interval:
-                return Frame(index: i, evOffset: 0, focusMove: 0, due: Double(i * max(1, seconds)))
+                return Frame(index: i, evOffset: 0, focusMove: 0, due: Double(i * period))
             case .exposure:
                 // Metered frame first, then outwards: 0, -1, +1, -2, +2.
                 let reach = (i + 1) / 2

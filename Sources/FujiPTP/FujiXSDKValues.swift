@@ -98,9 +98,17 @@ public enum XSDKValues {
 
     /// Named in the SDK by ten times the ratio, numbered out of order.
     public static func liveZoomLabel(_ v: Int) -> String {
-        let tenths = [1: 10, 2: 25, 3: 60, 4: 40, 5: 80, 6: 160, 7: 20, 8: 33, 9: 66, 10: 131, 11: 240, 12: 197, 17: 120]
+        let tenths = [1: 10, 2: 25, 3: 60, 4: 40, 5: 80, 6: 160, 7: 20, 8: 33, 9: 66, 10: 131, 11: 240, 12: 197,
+                      13: 83, 14: 170, 15: 68, 16: 140, 17: 120]
         guard let t = tenths[v] else { return "\(v)" }
         return t % 10 == 0 ? "×\(t / 10)" : "×\(t / 10).\(t % 10)"
+    }
+
+    /// The liveview zoom codes as magnification, to compare them.
+    public static func zoomFactor(_ v: Int) -> Double {
+        let tenths = [1: 10, 2: 25, 3: 60, 4: 40, 5: 80, 6: 160, 7: 20, 8: 33, 9: 66, 10: 131, 11: 240, 12: 197,
+                      13: 83, 14: 170, 15: 68, 16: 140, 17: 120]
+        return Double(tenths[v] ?? 10) / 10
     }
 
     public static func onOffLabel(_ v: Int) -> String { [1: "On", 2: "Off"][v] ?? "\(v)" }

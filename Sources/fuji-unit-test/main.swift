@@ -2,6 +2,7 @@
 
 import Foundation
 import FujiPTP
+import FujiXSDK
 import CFujiXSDK
 
 var failures = 0
@@ -39,6 +40,8 @@ check("5:4 keeps the pixel pitch", abs(FujiAFGrid.point(h: 1, v: 0, aspect: 1.25
 check("liveview zoom ladder is out of order in the SDK", XSDKValues.liveZoomLabel(4), "×4")
 check("liveview zoom with a fraction", XSDKValues.liveZoomLabel(10), "×13.1")
 check("liveview zoom code 0x11", XSDKValues.liveZoomLabel(0x11), "×12")
+check("the most zoom on offer", [2, 11, 7].max(by: { XSDKValues.zoomFactor($0) < XSDKValues.zoomFactor($1) }), 11)
+check("zoom 8.3 is known", XSDKValues.liveZoomLabel(13), "×8.3")
 check("AF mode single point", XSDKValues.afModeLabel(0x8001), "Single point")
 check("self timer in seconds", XSDKValues.captureDelayLabel(10000), "10 s")
 check("self timer off", XSDKValues.captureDelayLabel(0), "Off")
@@ -151,10 +154,80 @@ let (vetoOutcome, _) = runSequence(FujiSequencePlan(kind: .interval, frames: 5, 
 check("a full card ends the run", vetoOutcome == .failed(2, "card full"), true)
 
 
+// ====== Long exposures for the night sky ======
+let night = FujiSequencePlan(kind: .interval, frames: 3, seconds: 10, bulbSeconds: 120, darkFrames: 2)
+check("bulb frames are spaced by their exposure", night.shots.map(\.due), [0, 123, 246])
+check("darks repeat the exposure", night.darks.map { "\($0.frames) x \($0.bulbSeconds)" }, "2 x 120")
+check("no darks by default", FujiSequencePlan().darks == nil, true)
+let oldPlan = #"{"kind":"interval","frames":5,"seconds":4,"evThirds":3,"focusStep":4}"#.data(using: .utf8)!
+check("a plan saved before bulb still loads", (try? JSONDecoder().decode(FujiSequencePlan.self, from: oldPlan))?.bulbSeconds, 0)
+
+
 // ====== Presets ======
 let preset = FujiPreset(name: "Studio", values: ["ae": 1, "iso": 100, "film": 20, "gone": 3])
 let writes = preset.changes(from: ["ae": 1, "iso": 400, "film": 2], order: ["film", "ae", "iso"]).map(\.id)
 check("a preset writes only what differs, in table order", writes, ["film", "iso"])
+
+
+// ====== Star focus ======
+func starField(sigma: Double, width: Int = 96, height: Int = 96) -> [Float] {
+    var g = [Float](repeating: 0.05, count: width * height)
+    for (cx, cy, amp) in [(30.0, 40.0, 0.9), (70.0, 60.0, 0.6), (50.0, 20.0, 0.4)] {
+        for y in 0..<height { for x in 0..<width {
+            let r2 = (Double(x) - cx) * (Double(x) - cx) + (Double(y) - cy) * (Double(y) - cy)
+            g[y * width + x] += Float(amp * exp(-r2 / (2 * sigma * sigma)))
+        } }
+    }
+    for i in g.indices { g[i] += Float((i * 7919) % 97) / 97 * 0.01 }    // a little fixed noise
+    return g
+}
+let sharp = FujiStarFocus.measure(gray: starField(sigma: 1.2), width: 96, height: 96)
+let soft = FujiStarFocus.measure(gray: starField(sigma: 3.0), width: 96, height: 96)
+check("stars are found", sharp?.stars ?? 0 >= 2, true)
+check("a sharper star measures smaller", (sharp?.hfd ?? 99) < (soft?.hfd ?? 0), true)
+check("half-flux diameter of a sigma 3 gaussian is about 7", abs((soft?.hfd ?? 0) - 7.06) < 1.0, true)
+check("an empty sky has no reading", FujiStarFocus.measure(gray: [Float](repeating: 0.05, count: 96 * 96), width: 96, height: 96) == nil, true)
+let vcurve = [(500, 9.0), (520, 6.0), (540, 4.1), (560, 4.0), (580, 6.2), (600, 9.1)].map { (position: $0.0, hfd: $0.1) }
+check("best focus between the two lowest", FujiStarFocus.best(vcurve).map { (540...560).contains($0) }, true)
+check("best focus at an end stays there", FujiStarFocus.best([(position: 1, hfd: 3.0), (position: 2, hfd: 5.0)]), 1)
+let seenPairs = [(position: 679, scale: 0.31), (position: 833, scale: 0.13), (position: 1073, scale: 0.069)]
+check("scale to position follows what was seen", FujiStarFocus.position(forScale: 0.31, seen: seenPairs, infinity: 485, nearest: 1452), 679)
+check("scale 1 is infinity", FujiStarFocus.position(forScale: 1, seen: seenPairs, infinity: 485, nearest: 1452), 485)
+check("between two seen points", FujiStarFocus.position(forScale: 0.22, seen: seenPairs, infinity: 485, nearest: 1452), 756)
+
+
+// ====== Movie settings from the SDK headers ======
+check("the movie table is generated", FujiMovieTable.rows.count, 72)
+let resolution = FujiMovieTable.rows.first { $0.name == "MovieResolution" }
+check("movie resolution codes", resolution.map { "\(String($0.cap, radix: 16)) \(String($0.set, radix: 16)) \(String($0.get, radix: 16))" }, "3501 3502 3503")
+check("8K is named", resolution?.labels[2], "8K 16:9")
+check("frame rate is named", FujiMovieTable.rows.first { $0.name == "MovieFrameRate" }?.labels[6], "23.98P")
+
+
+// ====== What to read from the camera, and when ======
+func ticks(_ seconds: Int, _ state: FujiPollSchedule.State) -> [FujiPollSchedule.Due] {
+    var plan = FujiPollSchedule()
+    return (0..<seconds).map { plan.due(at: Double($0), state) }
+}
+let quiet = ticks(60, FujiPollSchedule.State())
+check("the first tick reads everything needed for the screen", quiet[0].isSuperset(of: [.dials, .values, .options, .mode, .status]), true)
+check("with PC priority the dials are read every 5 s", quiet.filter { $0.contains(.dials) }.count, 12)
+check("and the rest every 20 s", quiet.filter { $0.contains(.values) }.count, 3)
+check("faces are not read when face detection is off", quiet.contains { $0.contains(.faces) }, false)
+check("recording is not read in still mode", quiet.contains { $0.contains(.recording) }, false)
+check("calls in a quiet minute", quiet.map { $0.rawValue.nonzeroBitCount }.reduce(0, +) < 60, true)
+var unlocked = FujiPollSchedule.State(); unlocked.bodyLocked = false
+check("with the body in charge the dials are read every 2 s", ticks(10, unlocked).filter { $0.contains(.dials) }.count, 5)
+var faceState = FujiPollSchedule.State(); faceState.facesWanted = true
+check("faces each second when wanted", ticks(10, faceState).filter { $0.contains(.faces) }.count, 10)
+var mf = FujiPollSchedule.State(); mf.manualFocus = true
+check("manual focus reads the lens each second", ticks(10, mf).filter { $0.contains(.focus) }.count, 10)
+var plan2 = FujiPollSchedule()
+_ = plan2.due(at: 0, FujiPollSchedule.State())
+var wrote = FujiPollSchedule.State(); wrote.written = true
+check("a write brings options and mode forward", plan2.due(at: 1, wrote).isSuperset(of: [.options, .mode]), true)
+var shot = FujiPollSchedule.State(); shot.shot = true
+check("a shot refreshes battery and card", plan2.due(at: 2, shot).contains(.status), true)
 
 
 // ====== Discovery messages on the Mac's own network ======

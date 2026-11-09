@@ -46,8 +46,16 @@ enum ProcessedLiveview {
     /// * `shadowZebra` → blue over pixels with luminance < 0.05 (clip shadow)
     /// * `peaking` → cyan on edges (in-focus highlight)
     /// All three composite over the original.
+    /// One context for every frame: making one costs more than the filters.
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
     static func applyEffects(_ nsimg: NSImage, zebra: Bool, shadowZebra: Bool = false, peaking: Bool, isolate: Int = 0) -> NSImage? {
-        guard let cg = nsimg.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        guard let cg = nsimg.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let out = applyEffects(cg, zebra: zebra, shadowZebra: shadowZebra, peaking: peaking, isolate: isolate) else { return nil }
+        return NSImage(cgImage: out, size: NSSize(width: out.width, height: out.height))
+    }
+
+    static func applyEffects(_ cg: CGImage, zebra: Bool, shadowZebra: Bool = false, peaking: Bool, isolate: Int = 0) -> CGImage? {
         var ci = CIImage(cgImage: cg)
         // Channel isolate — zero out the other two channels. Not a colour
         // conversion, just a look at what one channel contributes.
@@ -118,9 +126,7 @@ enum ProcessedLiveview {
                 kCIInputBackgroundImageKey: ci,
             ])
         }
-        let ctx = CIContext(options: nil)
-        guard let out = ctx.createCGImage(ci, from: ci.extent) else { return nil }
-        return NSImage(cgImage: out, size: NSSize(width: out.width, height: out.height))
+        return context.createCGImage(ci, from: ci.extent)
     }
 }
 

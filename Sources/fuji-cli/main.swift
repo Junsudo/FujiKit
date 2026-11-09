@@ -394,6 +394,17 @@ func runScript(_ cam: XSDKCamera, path: String) {
                 say("focus -> \(try cam.focusPosition())")
             case "raw": say(cam.rawStatus())
             case "prio": say("priority \(try cam.priority())")
+            case "savefr":
+                try? pump.last.write(to: URL(fileURLWithPath: w[1]))
+                say("saved frame \(pump.last.count) bytes")
+            case "sweep":
+                // Position against the indicator's 0 (MOD) to 1 (infinity) scale.
+                for p in stride(from: 1460, through: 470, by: -40) {
+                    try? cam.setFocusPosition(p)
+                    usleep(250_000)
+                    let at = (try? cam.focusPosition()) ?? -1
+                    say("pos \(at) scale \(cam.focusScale().map { String(format: "%.4f", $0.current) } ?? "-")")
+                }
             case "limits": say("area limits \(String(describing: cam.focusAreaLimits()))")
             case "area":
                 if w.count > 1 {

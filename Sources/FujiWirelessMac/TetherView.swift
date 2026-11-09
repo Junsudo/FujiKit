@@ -116,8 +116,18 @@ enum TetherOverlay: String, CaseIterable, Identifiable {
 
 /// The picture, every frame. On its own so that only the image view redraws:
 /// published from the session it rebuilt the whole window thirty times a second.
-final class TetherLive: ObservableObject {
-    @Published var frame: NSImage?
+final class TetherLive {
+    /// The picture goes straight into this layer: no view rebuilds per frame,
+    /// no decoding on the main thread.
+    let layer: CALayer = {
+        let l = CALayer()
+        l.contentsGravity = .resize
+        l.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        l.magnificationFilter = .linear
+        return l
+    }()
+    var frame: NSImage?
+    var image: CGImage?
 }
 
 /// What follows the picture at a few updates a second.
@@ -166,6 +176,9 @@ final class TetherSession: ObservableObject {
         get { live.frame }
         set {
             live.frame = newValue
+            let cg = newValue?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            live.image = cg
+            live.layer.contents = cg
             if frameSize != newValue?.size { frameSize = newValue?.size }
             let now = Date()
             if newValue == nil || now.timeIntervalSince(slowFrameAt) > 0.25 {
@@ -205,12 +218,39 @@ final class TetherSession: ObservableObject {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(presets), forKey: "tether.presets") }
     }
     @Published private(set) var locks: XSDKCamera.Locks?
+    /// XSDK_MODE as the camera reports it; 0x100 and up is movie.
+    @Published private(set) var cameraMode: Int?
+    @Published private(set) var recording: XSDKCamera.Recording?
+    @Published private(set) var recordSeconds: Int?
+    @Published private(set) var remainingSeconds: Int?
+    var isMovie: Bool { (cameraMode ?? 0) >= 0x100 }
     private var areaLimits: (h: ClosedRange<Int>, v: ClosedRange<Int>, size: ClosedRange<Int>)?
     @Published private(set) var lensName: String?
     @Published private(set) var firmware: String?
     @Published private(set) var macSpace: String?
     /// The Bulb exposure running, and when it ends.
     @Published private(set) var bulbEnds: Date?
+    /// Night sky: manual focus at the remembered star position, the AF lamp
+    /// off, a red window, and the star meter on.
+    @Published private(set) var astro = false
+    /// Where stars were sharp last time, for this camera.
+    @Published private(set) var starFocus: Int?
+    /// A magnified patch of liveview, where stars are measured.
+    @Published var loupe = false
+    @Published private(set) var star: FujiStarFocus.Reading?
+    @Published private(set) var starHistory: [Double] = []
+    /// What a scan is doing, while it runs.
+    @Published private(set) var scanning: String?
+    private var beforeAstro: (focus: Int?, lamp: Int?)
+    private var scalePairs: [(position: Int, scale: Double)] = []
+    private var focusTarget: Int?
+    private var meterTask: Task<Void, Never>?
+    private var scanTask: Task<Void, Never>?
+    /// Settings kept at the top of the panel, by id.
+    @Published private(set) var pinned: [String] {
+        didSet { UserDefaults.standard.set(pinned, forKey: "tether.pinned") }
+    }
+    private var liveViewPaused = false
     @Published var bulbSeconds: Int {
         didSet { UserDefaults.standard.set(bulbSeconds, forKey: "tether.bulb") }
     }
@@ -229,7 +269,10 @@ final class TetherSession: ObservableObject {
     @Published var copyright: String { didSet { UserDefaults.standard.set(copyright, forKey: "tether.copyright") } }
     @Published var filenamePrefix: String { didSet { UserDefaults.standard.set(filenamePrefix, forKey: "tether.prefix") } }
     @Published var overlays: Set<TetherOverlay> {
-        didSet { UserDefaults.standard.set(overlays.map(\.rawValue), forKey: "tether.overlays") }
+        didSet {
+            UserDefaults.standard.set(overlays.map(\.rawValue), forKey: "tether.overlays")
+            shared.effects = (overlays.contains(.peaking), overlays.contains(.zebra), overlays.contains(.shadowZebra))
+        }
     }
     @Published var autoReview: Bool {
         didSet { UserDefaults.standard.set(autoReview, forKey: "tether.autoReview") }
@@ -275,12 +318,27 @@ final class TetherSession: ObservableObject {
         private var _folder: URL = FileManager.default.temporaryDirectory
         private var _releases = 0
         private var _optionsStale = true
+        private var _stemPrefix = "GFX_"
+        var stemPrefix: String {
+            get { lock.lock(); defer { lock.unlock() }; return _stemPrefix }
+            set { lock.lock(); _stemPrefix = newValue; lock.unlock() }
+        }
         private var _manualFocus = false
 
         var manualFocus: Bool {
             get { lock.lock(); defer { lock.unlock() }; return _manualFocus }
             set { lock.lock(); _manualFocus = newValue; lock.unlock() }
         }
+
+        private var _pollState = FujiPollSchedule.State()
+        private var _shotArrived = false
+        /// What the screen and the camera are doing, for the polling schedule.
+        var pollState: FujiPollSchedule.State {
+            get { lock.lock(); defer { lock.unlock() }; return _pollState }
+            set { lock.lock(); _pollState = newValue; lock.unlock() }
+        }
+        func shotArrived() { lock.lock(); _shotArrived = true; lock.unlock() }
+        func takeShotArrived() -> Bool { lock.lock(); defer { _shotArrived = false; lock.unlock() }; return _shotArrived }
 
         /// Something was written: what the camera allows may have changed.
         var optionsStale: Bool {
@@ -313,7 +371,31 @@ final class TetherSession: ObservableObject {
             return true
         }
         func frameShown() { lock.lock(); _framePending = false; lock.unlock() }
+
+        private var _effects: (peaking: Bool, zebra: Bool, shadow: Bool) = (false, false, false)
+        /// Picture aids worked in while decoding, off the main thread.
+        var effects: (peaking: Bool, zebra: Bool, shadow: Bool) {
+            get { lock.lock(); defer { lock.unlock() }; return _effects }
+            set { lock.lock(); _effects = newValue; lock.unlock() }
+        }
+
+        /// Frames read so far. Polling waits for the next one before each call,
+        /// so its calls fall in the gap after a frame rather than in front of one.
+        private let gapSignal = NSCondition()
+        private var frameCount = 0
+        func frameRead() {
+            gapSignal.lock(); frameCount += 1; gapSignal.broadcast(); gapSignal.unlock()
+        }
+        func waitForGap() {
+            gapSignal.lock()
+            let seen = frameCount
+            let limit = Date().addingTimeInterval(0.06)    // no liveview: do not wait for it
+            while frameCount == seen, gapSignal.wait(until: limit) {}
+            gapSignal.unlock()
+        }
     }
+
+    private let decodeQueue = DispatchQueue(label: "fuji.tether.decode", qos: .userInteractive)
 
     init(hotspot: TetherHotspot? = nil) {
         // Off USB there is no network to raise: a stand-in that is never started.
@@ -330,10 +412,14 @@ final class TetherSession: ObservableObject {
         plan = d.data(forKey: "tether.plan").flatMap { try? JSONDecoder().decode(FujiSequencePlan.self, from: $0) } ?? FujiSequencePlan()
         presets = d.data(forKey: "tether.presets").flatMap { try? JSONDecoder().decode([FujiPreset].self, from: $0) } ?? []
         bulbSeconds = d.object(forKey: "tether.bulb") as? Int ?? 60
+        pinned = d.stringArray(forKey: "tether.pinned") ?? []
+        starFocus = d.object(forKey: "tether.starFocus") as? Int
+        beforeAstro = (nil, nil)
         overlays = Set((d.stringArray(forKey: "tether.overlays") ?? ["histogram"]).compactMap(TetherOverlay.init(rawValue:)))
         saveFolder = d.url(forKey: "tether.folder")
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/FujiTether", isDirectory: true)
         shared.folder = saveFolder
+        shared.effects = (overlays.contains(.peaking), overlays.contains(.zebra), overlays.contains(.shadowZebra))
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -684,22 +770,28 @@ final class TetherSession: ObservableObject {
         var macFree: Int64?
         var started = Date()
         var areaLimits: (h: ClosedRange<Int>, v: ClosedRange<Int>, size: ClosedRange<Int>)?
+        var mode: Int?
+        var recording: XSDKCamera.Recording?
+        var recordSeconds: Int?
+        var remainingSeconds: Int?
     }
 
     private func startPump(_ cam: XSDKCamera) {
         shared.running = true
         let shared = self.shared
+        let decode = decodeQueue
         let thread = Thread { [weak self] in
             var frames = 0, fpsStart = Date()
             var shotID: UUID?, shotStem = "", assembler = FujiShotAssembler()
             while shared.running {
                 do {
                     guard let info = try cam.peekImage() else {
-                        usleep(10_000)
+                        usleep(2_000)
                         continue
                     }
                     if info.kind == .live {
                         let data = try cam.readImage(size: info.size)
+                        shared.frameRead()
                         frames += 1
                         let elapsed = Date().timeIntervalSince(fpsStart)
                         if elapsed >= 1 {
@@ -709,10 +801,13 @@ final class TetherSession: ObservableObject {
                             Task { @MainActor in self?.fps = rate }
                         }
                         if shared.claimFrame() {
-                            let picture = NSImage(data: data)
-                            Task { @MainActor in
-                                self?.frame = picture
-                                shared.frameShown()
+                            let effects = shared.effects
+                            decode.async {
+                                let picture = Self.decode(data, effects: effects)
+                                DispatchQueue.main.async {
+                                    MainActor.assumeIsolated { self?.frame = picture }
+                                    shared.frameShown()
+                                }
                             }
                         }
                         continue
@@ -720,7 +815,7 @@ final class TetherSession: ObservableObject {
                     // A shot. RAW and JPEG of one release share a shot and a stem.
                     if assembler.add(kind: info.kind.fileExtension, release: shared.releases, at: Date()) {
                         shotID = UUID()
-                        shotStem = Self.stem()
+                        shotStem = Self.stem(prefix: shared.stemPrefix)
                     }
                     let id = shotID!
                     var preview: NSImage?
@@ -753,23 +848,17 @@ final class TetherSession: ObservableObject {
         // Reading settings takes dozens of calls; on the picture's thread they
         // cost a third of the frames.
         let poll = Thread { [weak self] in
-            var lastLook = Date.distantPast, lastCaps = Date.distantPast
-            var lastEvery = Date.distantPast, lastStatus = Date.distantPast
+            var schedule = FujiPollSchedule()
             var first = true    // the panels fill in at once; the picture can wait
-            var tick = 0
+            let start = Date()
             while shared.running {
-                let now = Date()
-                tick += 1
-                let look = now.timeIntervalSince(lastLook) > 5
-                if look { lastLook = now }
-                let caps = now.timeIntervalSince(lastCaps) > 6
-                if caps { lastCaps = now }
-                let every = shared.optionsStale || now.timeIntervalSince(lastEvery) > 15
-                if every { lastEvery = now; shared.optionsStale = false }
-                let status = now.timeIntervalSince(lastStatus) > 10
-                if status { lastStatus = now }
-                let snapshot = Self.read(cam, look: look || every, caps: caps, everyOption: every, status: status, hurry: first,
-                                          dials: first || tick % 2 == 0, manual: shared.manualFocus, folder: shared.folder)
+                var state = shared.pollState
+                state.written = shared.optionsStale
+                shared.optionsStale = false
+                state.shot = shared.takeShotArrived()
+                let due = schedule.due(at: Date().timeIntervalSince(start), state)
+                let snapshot = Self.read(cam, due: due, hurry: first, movie: state.movie, facesWanted: state.facesWanted,
+                                         keepLiveView: !state.liveViewPaused, folder: shared.folder, gap: shared.waitForGap)
                 first = false
                 Task { @MainActor in self?.merge(snapshot) }
                 Thread.sleep(forTimeInterval: 1)
@@ -780,29 +869,43 @@ final class TetherSession: ObservableObject {
     }
 
     /// Calls cost 6 to 40 ms each on USB and capAperture 130, all taken from the
-    /// picture. With PC priority the body cannot change the dials by itself, so
-    /// they are read every other second and options on a slow beat. A write
-    /// reads back what it touched at once.
-    private nonisolated static func read(_ cam: XSDKCamera, look: Bool, caps: Bool, everyOption: Bool, status: Bool, hurry: Bool,
-                                                  dials: Bool, manual: Bool, folder: URL) -> Snapshot {
+    /// picture, so `FujiPollSchedule` decides what is worth asking this second.
+    private nonisolated static func read(_ cam: XSDKCamera, due: FujiPollSchedule.Due, hurry: Bool, movie known: Bool,
+                                         facesWanted: Bool, keepLiveView: Bool, folder: URL, gap: () -> Void) -> Snapshot {
         var s = Snapshot()
+        if due.contains(.mode) { s.mode = cam.mode() }
+        // Movie mode refuses most still settings and has its own.
+        let movie = s.mode.map { $0 >= 0x100 } ?? known
+        if movie {
+            if due.contains(.recording) {
+                s.recording = cam.recording()
+                if s.recording == .recording { s.recordSeconds = cam.movieTime(0x3639) }
+            }
+            if due.contains(.remaining) { s.remainingSeconds = cam.movieTime(0x363A) }
+        }
+        let table = movie ? XSDKControl.movieAll : XSDKControl.all
+        let everything = due.contains(.values) || due.contains(.options)
         // Each call waits its turn with the picture, and a thread in a tight
         // loop takes that lock nearly every time. The pauses hand it back.
-        s.items = XSDKControl.all.filter { look || ($0.group == .exposure && dials) }.map { control in
-            if !hurry { usleep(25_000) }
-            return (control.id, try? control.read(cam), everyOption || (caps && control.group == .exposure) ? ((try? control.cap(cam)) ?? []) : nil)
+        s.items = table.filter { everything || ($0.group == .exposure && due.contains(.dials)) }.map { control in
+            if !hurry { gap() }
+            let options = due.contains(.options) || (due.contains(.dialOptions) && control.group == .exposure)
+            return (control.id, try? control.read(cam), options ? ((try? control.cap(cam)) ?? []) : nil)
         }
-        if dials { s.buffered = try? cam.bufferedFrames() }
-        if manual {
+        if !hurry { gap() }
+        if due.contains(.buffer) { s.buffered = try? cam.bufferedFrames() }
+        if due.contains(.focus) {
             s.focusPosition = try? cam.focusPosition()
             s.focusRange = cam.focusRange()
         }
-        s.focusScale = cam.focusScale()
-        s.faces = cam.faces()
-        if dials { s.locks = cam.locks() }
-        if look { s.focusArea = cam.focusArea() }
-        if everyOption { s.areaLimits = cam.focusAreaLimits() }
-        if status {
+        if due.contains(.scale) { gap(); s.focusScale = cam.focusScale() }
+        if due.contains(.faces) { gap(); s.faces = cam.faces() } else if !facesWanted { s.faces = [] }
+        if due.contains(.locks) { s.locks = cam.locks() }
+        if due.contains(.area) {
+            s.focusArea = cam.focusArea()
+            s.areaLimits = cam.focusAreaLimits()
+        }
+        if due.contains(.status) {
             s.battery = .some(cam.batteryPercent())
             s.cardSpace = .some(cam.cardSpace())
             s.shutterCount = cam.shutterCount()
@@ -810,7 +913,7 @@ final class TetherSession: ObservableObject {
             s.macFree = Self.freeSpace(at: folder)
             // The SDK can drop liveview by itself; bring it back rather than
             // leave a frozen picture.
-            if cam.isLiveViewOn() == false {
+            if keepLiveView, cam.isLiveViewOn() == false {
                 s.liveViewOff = true
                 try? cam.startLiveView()
             }
@@ -861,20 +964,63 @@ final class TetherSession: ObservableObject {
         }
         if let a = s.focusArea, !isFocusing { afBox = a }
         if let p = s.focusPosition { focusPosition = p }
+        if isManualFocus, let p = s.focusPosition, let scale = s.focusScale { learn(p, scale.current) }
         if let f = s.focusScale { focusScale = f }
         if let f = s.faces { faces = f }
         if let l = s.locks { locks = l }
         if let a = s.areaLimits { areaLimits = a }
+        // Only what was read this tick counts; the rest keeps its last value.
+        if let mode = s.mode, mode != cameraMode {
+            let wasMovie = isMovie
+            cameraMode = mode
+            if isMovie != wasMovie { shared.optionsStale = true; show(isMovie ? "Camera in movie mode" : "Camera in still mode", .info) }
+        }
+        if let r = s.recording {
+            recording = r
+            if r != .recording { recordSeconds = nil }
+        }
+        if let r = s.recordSeconds { recordSeconds = r }
+        if let r = s.remainingSeconds { remainingSeconds = r }
         shared.manualFocus = isManualFocus
         if let free = s.macFree { checkDisk(free) }
         adaptLiveView()
         if s.liveViewOff { show("Liveview restarted", .info) }
+        updatePollState()
     }
 
-    private nonisolated static func stem() -> String {
+    /// Tells the polling thread what is on screen and what the camera is doing.
+    func updatePollState() {
+        var p = FujiPollSchedule.State()
+        p.bodyLocked = lockCamera
+        p.manualFocus = isManualFocus || focusMoving
+        let face = controls["face"]?.value == 1
+        let subject = (controls["subject"]?.value ?? 1) != 1
+        let eye = (controls["eyeaf"]?.value ?? 1) != 1
+        p.facesWanted = face || subject || eye
+        p.pictureShown = reviewShotID == nil && !loupe && !liveViewPaused
+        p.liveViewPaused = liveViewPaused
+        p.movie = isMovie
+        p.recording = recording == .recording
+        p.busy = isShooting || run != nil || transfer != nil || bulbEnds != nil || buffered > 0
+        shared.pollState = p
+    }
+
+    /// JPEG to a ready bitmap, with any picture aids, before the main thread sees it.
+    private nonisolated static func decode(_ data: Data, effects: (peaking: Bool, zebra: Bool, shadow: Bool)) -> NSImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              var image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        else { return nil }
+        if effects.peaking || effects.zebra || effects.shadow,
+           let worked = ProcessedLiveview.applyEffects(image, zebra: effects.zebra, shadowZebra: effects.shadow, peaking: effects.peaking) {
+            image = worked
+        }
+        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+    }
+
+    private nonisolated static func stem(prefix: String = "GFX_") -> String {
         let f = DateFormatter()
-        f.dateFormat = "'GFX'_yyyyMMdd_HHmmss"
-        return f.string(from: Date())
+        f.dateFormat = "yyyyMMdd_HHmmss"
+        return prefix + f.string(from: Date())
     }
 
     private nonisolated static func write(_ data: Data, stem: String, ext: String, folder: URL) -> URL? {
@@ -905,6 +1051,7 @@ final class TetherSession: ObservableObject {
 
     private func shotFinished(_ id: UUID, _ url: URL?, _ full: NSImage?, failed: Bool) {
         transfer = nil
+        shared.shotArrived()
         completedShots += 1
         lastArrival = Date()
         guard let i = shots.firstIndex(where: { $0.id == id }) else { return }
@@ -1254,6 +1401,25 @@ final class TetherSession: ObservableObject {
         guard let cam = camera, run == nil, !isBlocked, !isShooting else { return }
         let plan = plan
         reviewShotID = nil
+        // Bulb frames need M and BULB: the app sets them rather than refuse.
+        if plan.kind == .interval, plan.bulbSeconds > 0, controls["shutter"]?.value != -1 {
+            run = TetherRun(plan: plan)
+            Task {
+                let ready = await Task.detached { () -> Bool in
+                    (try? cam.whenReady { try cam.setAEMode(1) }) != nil && (try? cam.whenReady { try cam.setShutter(-1) }) != nil
+                }.value
+                self.run = nil
+                if ready {
+                    self.controls["ae"]?.value = 1
+                    self.controls["shutter"]?.value = -1
+                    self.lastWrite = Date()
+                    self.startSequence()
+                } else {
+                    self.show("Bulb needs M and BULB, and the camera refused them", .error)
+                }
+            }
+            return
+        }
         run = TetherRun(plan: plan)
         let base = plan.kind == .exposure ? exposureBase() : nil
         if plan.kind == .exposure, base == nil {
@@ -1263,9 +1429,28 @@ final class TetherSession: ObservableObject {
         }
         runTask = Task { [weak self] in
             guard let self else { return }
-            let outcome = await self.runner(cam, base: base).run(plan)
+            var outcome = await self.runner(cam, base: base, bulb: plan.bulbSeconds).run(plan)
+            // Darks: same exposure, lens covered, named so they cannot be mistaken.
+            if case .finished = outcome, let darks = plan.darks, !Task.isCancelled {
+                NSSound(named: "Glass")?.play()
+                if self.askToCoverLens(darks.frames) {
+                    self.run = TetherRun(plan: darks)
+                    self.shared.stemPrefix = "GFX_DARK_"
+                    outcome = await self.runner(cam, base: nil, bulb: darks.bulbSeconds).run(darks)
+                    self.shared.stemPrefix = "GFX_"
+                }
+            }
             self.sequenceEnded(outcome)
         }
+    }
+
+    private func askToCoverLens(_ frames: Int) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Cover the lens"
+        alert.informativeText = "\(frames) dark frames follow at the same exposure."
+        alert.addButton(withTitle: "Take Darks")
+        alert.addButton(withTitle: "Skip")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     func stopSequence() { runTask?.cancel() }
@@ -1278,7 +1463,7 @@ final class TetherSession: ObservableObject {
         return (control, value, state.options)
     }
 
-    private func runner(_ cam: XSDKCamera, base: (control: XSDKControl, value: Int, options: [Int])?) -> FujiSequenceRunner {
+    private func runner(_ cam: XSDKCamera, base: (control: XSDKControl, value: Int, options: [Int])?, bulb: Int = 0) -> FujiSequenceRunner {
         FujiSequenceRunner(
             prepare: { [weak self] frame in
                 if frame.focusMove != 0 {
@@ -1294,7 +1479,16 @@ final class TetherSession: ObservableObject {
             },
             shoot: { [weak self] in
                 await self?.markRelease()
-                try await Task.detached { try cam.whenReady { _ = try cam.release() } }.value
+                if bulb > 0 {
+                    // The shutter stays open on the Mac's clock, then closes.
+                    try await Task.detached { try cam.whenReady { try cam.beginBulb() } }.value
+                    await self?.setBulbEnd(Date().addingTimeInterval(Double(bulb)))
+                    try? await Task.sleep(nanoseconds: UInt64(bulb) * 1_000_000_000)
+                    await self?.setBulbEnd(nil)
+                    try await Task.detached { try cam.endBulb() }.value
+                } else {
+                    try await Task.detached { try cam.whenReady { _ = try cam.release() } }.value
+                }
             },
             arrived: { [weak self] in await self?.waitForArrival() ?? false },
             veto: { [weak self] in await self?.reasonToStop() },
@@ -1306,6 +1500,10 @@ final class TetherSession: ObservableObject {
             now: { Date().timeIntervalSinceReferenceDate },
             sleep: { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) })
     }
+
+    /// Shown as the exposure countdown; not `bulbEnds`, which blocks the controls.
+    @Published private(set) var sequenceBulbEnds: Date?
+    private func setBulbEnd(_ date: Date?) { sequenceBulbEnds = date }
 
     private func markRelease() {
         shared.addRelease()
@@ -1325,6 +1523,7 @@ final class TetherSession: ObservableObject {
     /// one after the other. Long exposures count against the wait.
     private func waitForArrival() async -> Bool {
         let exposure = controls["shutter"]?.value.map { Double(max(0, $0)) / 1_000_000 } ?? 0
+            + Double(run?.plan.bulbSeconds ?? 0)
         let deadline = Date().addingTimeInterval(120 + exposure)
         while Date() < deadline, !Task.isCancelled {
             if completedShots > arrivalsAtRelease, transfer == nil, buffered == 0, Date().timeIntervalSince(lastArrival) > 1 { return true }
@@ -1471,9 +1670,296 @@ final class TetherSession: ObservableObject {
         loadEarlierShots()
     }
 
+    // MARK: Stars
+
+    /// Remembers which lens position gave which place on the scale, since the
+    /// scale is far from linear and the slider is drawn on it.
+    private func learn(_ position: Int, _ scale: Double) {
+        scalePairs.removeAll { abs($0.position - position) < 4 }
+        scalePairs.append((position, scale))
+        if scalePairs.count > 200 { scalePairs.removeFirst() }
+    }
+
+    /// The slider: 0 is the nearest focus, 1 infinity. Drags coalesce.
+    func setFocus(scale: Double) {
+        let infinity = (focusRange?.infinity ?? 545) - 60, nearest = max(focusRange?.near ?? 1343, 1452)
+        focus(to: FujiStarFocus.position(forScale: scale, seen: scalePairs, infinity: infinity, nearest: nearest))
+    }
+
+    func focus(to position: Int) {
+        guard camera != nil, !isBlocked else { return }
+        focusTarget = position
+        guard !focusMoving else { return }
+        focusMoving = true
+        Task {
+            while let target = focusTarget, let cam = camera {
+                focusTarget = nil
+                if let failure = await moveFocus(cam, to: target) { show("Focus: \(failure)", .warn) }
+            }
+            focusMoving = false
+        }
+    }
+
+    private func moveFocus(_ cam: XSDKCamera, to target: Int) async -> String? {
+        let manual = isManualFocus
+        if !manual { controls["focus"]?.value = 1 }
+        let result = await Task.detached { () -> (String?, Int?, XSDKCamera.FocusScale?) in
+            if !manual {
+                try? cam.setProp(0x2201, 1)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+            let failure = Self.attempt { try cam.whenReady { try cam.setFocusPosition(target) } }
+            return (failure, try? cam.focusPosition(), cam.focusScale())
+        }.value
+        if let p = result.1 { focusPosition = p }
+        if let scale = result.2 {
+            focusScale = scale
+            if let p = result.1 { learn(p, scale.current) }
+        }
+        return result.0
+    }
+
+    /// The saved star focus on the slider, once its place on the scale is known.
+    var starScale: Double? {
+        guard let p = starFocus, let near = scalePairs.min(by: { abs($0.position - p) < abs($1.position - p) }),
+              abs(near.position - p) < 30 else { return nil }
+        return near.scale
+    }
+
+    func saveStarFocus() {
+        guard let p = focusPosition, isManualFocus else { show("Switch to manual focus first", .warn); return }
+        starFocus = p
+        UserDefaults.standard.set(p, forKey: "tether.starFocus")
+        show("Star focus saved", .ok)
+    }
+
+    func goToStarFocus() {
+        guard let p = starFocus else { show("No star focus saved yet", .info); return }
+        focus(to: p)
+    }
+
+    func toggleAstro() { setAstro(!astro) }
+
+    func setAstro(_ on: Bool) {
+        guard on != astro else { return }
+        astro = on
+        setLoupe(on)
+        let focusControl = XSDKControl.all.first { $0.id == "focus" }
+        let lamp = XSDKControl.all.first { $0.id == "afilluminator" }
+        if on {
+            beforeAstro = (controls["focus"]?.value, controls["afilluminator"]?.value)
+            if let lamp, let off = controls["afilluminator"]?.options.first(where: { lamp.label($0) == "Off" }) { set(lamp, to: off) }
+            if let p = starFocus { focus(to: p) } else if let focusControl { set(focusControl, to: 1) }
+            show(starFocus == nil ? "Astro: focus on a star, then Find Star Focus" : "Astro: at the saved star focus", .info)
+        } else {
+            if let focusControl, let was = beforeAstro.focus, was != 1 { set(focusControl, to: was) }
+            if let lamp, let was = beforeAstro.lamp { set(lamp, to: was) }
+        }
+        startMeter()
+    }
+
+    /// Measures the stars in the magnified patch a few times a second.
+    private func startMeter() {
+        meterTask?.cancel()
+        guard loupe || astro else { star = nil; return }
+        meterTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.loupe || self.astro else { return }
+                if let frame = self.frame {
+                    let part = self.cameraZoomed ? 0.5 : 0.25
+                    let reading = await Task.detached { Self.measureStars(frame, part: part) }.value
+                    self.star = reading
+                    if let hfd = reading?.hfd {
+                        self.starHistory.append(hfd)
+                        if self.starHistory.count > 90 { self.starHistory.removeFirst() }
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
+    }
+
+    func toggleLoupe() { setLoupe(!loupe) }
+
+    /// The camera's own liveview zoom, real pixels from the sensor. The SDK
+    /// offers it "at single AF position" only, so the AF mode goes there first
+    /// and comes back after. Zoom the camera refuses falls back to the app
+    /// enlarging the middle of the picture.
+    func setLoupe(_ on: Bool) {
+        guard on != loupe else { return }
+        loupe = on
+        startMeter()
+        guard let cam = camera else { return }
+        let single = 0x8001
+        let before = beforeLoupe
+        Task.detached { [weak self] in
+            var zoom: Int?, mode: Int?
+            if on {
+                let wasMode = try? cam.getProp2(0x2204, 0)
+                if wasMode != single { try? cam.whenReady { try cam.setProp2(0x2203, 0, single) } }
+                let wasZoom = try? cam.getProp(0x3328)
+                let offered = ((try? cam.capProp(0x332B)) ?? []).filter { $0 != 1 }
+                // The most magnification is the most pixels across each star.
+                if let most = offered.max(by: { XSDKValues.zoomFactor($0) < XSDKValues.zoomFactor($1) }) {
+                    try? cam.whenReady { try cam.setProp(0x3327, most) }
+                }
+                zoom = try? cam.getProp(0x3328)
+                await self?.loupeOpened(zoom: zoom, before: (wasMode, wasZoom))
+            } else {
+                if let z = before.zoom { try? cam.whenReady { try cam.setProp(0x3327, z) } } else { try? cam.setProp(0x3327, 1) }
+                if let m = before.mode, m != single { try? cam.whenReady { try cam.setProp2(0x2203, 0, m) } }
+                zoom = try? cam.getProp(0x3328)
+                mode = try? cam.getProp2(0x2204, 0)
+                await self?.loupeClosed(zoom: zoom, mode: mode)
+            }
+        }
+    }
+
+    private var beforeLoupe: (mode: Int?, zoom: Int?) = (nil, nil)
+
+    /// True when the camera itself is zoomed in.
+    var cameraZoomed: Bool { (controls["livezoom"]?.value ?? 1) != 1 }
+
+    private func loupeOpened(zoom: Int?, before: (Int?, Int?)) {
+        beforeLoupe = before
+        if let zoom { controls["livezoom"]?.value = zoom }
+        controls["afmode"]?.value = 0x8001
+        lastWrite = Date()
+        shared.optionsStale = true
+        show(cameraZoomed ? "Camera zoom \(XSDKValues.liveZoomLabel(zoom ?? 1))" : "The camera would not zoom: enlarging here", cameraZoomed ? .ok : .info)
+    }
+
+    private func loupeClosed(zoom: Int?, mode: Int?) {
+        if let zoom { controls["livezoom"]?.value = zoom }
+        if let mode { controls["afmode"]?.value = mode }
+        lastWrite = Date()
+        shared.optionsStale = true
+        beforeLoupe = (nil, nil)
+    }
+
+    /// The middle quarter of the frame, which is what the loupe shows.
+    private nonisolated static func measureStars(_ image: NSImage, part: Double = 0.25) -> FujiStarFocus.Reading? {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let side = Int(Double(min(cg.width, cg.height)) * part)
+        let crop = CGRect(x: (cg.width - side) / 2, y: (cg.height - side) / 2, width: side, height: side)
+        guard side > 16, let patch = cg.cropping(to: crop),
+              let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        ctx.draw(patch, in: CGRect(x: 0, y: 0, width: side, height: side))
+        guard let data = ctx.data else { return nil }
+        let bytes = data.bindMemory(to: UInt8.self, capacity: side * side)
+        let gray = (0..<(side * side)).map { Float(bytes[$0]) / 255 }
+        return FujiStarFocus.measure(gray: gray, width: side, height: side)
+    }
+
+    /// Walks the lens through focus around where it is, measures the stars at
+    /// each stop, and settles on the smallest. In astro mode the result is kept.
+    func findStarFocus() {
+        guard let cam = camera, scanTask == nil, !isBlocked else { return }
+        guard star != nil else { show("No stars in the magnified middle of the picture", .warn); return }
+        if !loupe { loupe = true; startMeter() }
+        scanTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.scanning = nil; self.scanTask = nil }
+            guard let start = try? await Task.detached(operation: { try cam.focusPosition() }).value else { return }
+            let step = self.focusRange?.step ?? 6
+            var samples: [(position: Int, hfd: Double)] = []
+            @MainActor func stop(at position: Int) async -> Double? {
+                if await self.moveFocus(cam, to: position) != nil { return nil }
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                var values: [Double] = []
+                for _ in 0..<3 {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    let part = self.cameraZoomed ? 0.5 : 0.25
+                    if let frame = self.frame, let r = await Task.detached(operation: { Self.measureStars(frame, part: part) }).value { values.append(r.hfd) }
+                }
+                return values.isEmpty ? nil : values.sorted()[values.count / 2]
+            }
+            for (pass, offsets) in [(1, Array(stride(from: -16, through: 16, by: 4))), (2, Array(-3...3))] {
+                let centre = pass == 1 ? start : (FujiStarFocus.best(samples) ?? start)
+                for (i, k) in offsets.enumerated() {
+                    if Task.isCancelled { break }
+                    self.scanning = "Pass \(pass), \(i + 1) of \(offsets.count)"
+                    let p = centre + k * step
+                    if let hfd = await stop(at: p) { samples.append((p, hfd)) }
+                }
+            }
+            guard !Task.isCancelled, let best = FujiStarFocus.best(samples) else {
+                _ = await self.moveFocus(cam, to: start)
+                self.show(samples.isEmpty ? "Lost the stars while focusing" : "Star focus stopped", .warn)
+                return
+            }
+            _ = await self.moveFocus(cam, to: best)
+            let size = samples.min { $0.hfd < $1.hfd }?.hfd ?? 0
+            if self.astro {
+                self.starFocus = best
+                UserDefaults.standard.set(best, forKey: "tether.starFocus")
+            }
+            self.show(String(format: "Star focus at %d, stars %.1f px%@", best, size, self.astro ? ", saved" : ""), .ok)
+        }
+    }
+
+    func stopStarFocus() { scanTask?.cancel() }
+
     // MARK: Shooting
 
+    func togglePin(_ id: String) {
+        if let i = pinned.firstIndex(of: id) { pinned.remove(at: i) } else { pinned.append(id) }
+    }
+
+    /// Liveview costs the camera's battery and the link's time; a window that
+    /// cannot be seen does not need it. A star scan or a recording keeps it.
+    func windowShown(_ visible: Bool) {
+        guard let cam = camera else { return }
+        if !visible, !liveViewPaused, scanTask == nil, recording != .recording {
+            liveViewPaused = true
+            Task.detached { try? cam.stopLiveView() }
+        } else if visible, liveViewPaused {
+            liveViewPaused = false
+            Task.detached { try? cam.startLiveView() }
+        }
+        updatePollState()
+    }
+
+    // MARK: Movie
+
+    /// Still or movie, through XSDK_SetMode. A body with a mechanical switch
+    /// refuses it, and then the switch is the way.
+    func setMovie(_ movie: Bool) {
+        guard let cam = camera, movie != isMovie, !isBlocked else { return }
+        Task.detached { [weak self] in
+            let failure = Self.attempt { try cam.setMode(movie ? 0x101 : 0x1) }
+            let now = cam.mode()
+            await self?.modeSet(now, failure, movie: movie)
+        }
+    }
+
+    private func modeSet(_ mode: Int?, _ failure: String?, movie: Bool) {
+        if let mode { cameraMode = mode }
+        shared.optionsStale = true
+        if failure != nil || isMovie != movie {
+            show("The camera did not switch: use its \(movie ? "MOVIE" : "STILL") switch", .warn)
+        }
+    }
+
+    func toggleRecording() {
+        guard let cam = camera, isMovie, !isBlocked else { return }
+        let start = recording != .recording
+        Task.detached { [weak self] in
+            let failure = Self.attempt { try cam.whenReady { if start { try cam.startRecording() } else { try cam.stopRecording() } } }
+            let now = cam.recording()
+            await self?.recordingChanged(now, failure, start: start)
+        }
+    }
+
+    private func recordingChanged(_ now: XSDKCamera.Recording?, _ failure: String?, start: Bool) {
+        if let now { recording = now }
+        if start, now == .recording { recordSeconds = 0 }
+        if let failure { show("\(start ? "Record" : "Stop"): \(failure)", .error) }
+    }
+
     func shoot() {
+        if isMovie { toggleRecording(); return }
         guard let cam = camera, !isShooting, !isBlocked, run == nil else { return }
         isShooting = true
         reviewShotID = nil
@@ -1543,7 +2029,9 @@ final class TetherSession: ObservableObject {
     }
 
     private func areaDone(_ failure: String?) {
-        if let failure { show("AF frame: \(failure)", .warn) } else { autofocus() }
+        // In manual focus a click only moves the frame and the zoom with it:
+        // the body's instant AF would otherwise refocus a carefully set lens.
+        if let failure { show("AF frame: \(failure)", .warn) } else if !isManualFocus { autofocus() }
     }
 }
 
@@ -1558,7 +2046,7 @@ struct TetherRunError: LocalizedError {
 /// can be judged from a PNG. Only `TetherRender` builds these.
 enum TetherDemoScene: String, CaseIterable {
     case connect, cameraJoined, hotspotStarting, hotspotFailed, searching, shooting, review, transfer, reconnect
-    case sequence, compare, crop, inspector
+    case sequence, compare, crop, inspector, astro, movie
 }
 
 extension TetherSession {
@@ -1618,6 +2106,33 @@ extension TetherSession {
         if scene == .compare {
             s.reviewShotID = s.shots[1].id
             s.compareShotID = s.shots[4].id
+        }
+        if scene == .movie {
+            s.cameraMode = 0x101
+            s.recording = .recording
+            s.recordSeconds = 754
+            s.remainingSeconds = 3 * 3600 + 12 * 60
+            let movieFixed: [String: (Int, [Int])] = [
+                "mshutter": (20833, [10416, 20833, 41666]), "maperture": (400, [400, 560, 800]),
+                "miso": (800, [400, 800, 1600]), "mev": (0, [-10, 0, 10]),
+            ]
+            for control in XSDKControl.movieAll {
+                let f = movieFixed[control.id] ?? (1, [1, 2, 3])
+                s.controls[control.id] = ControlState(value: f.0, options: f.1)
+            }
+            s.controls["m.MovieResolution"] = ControlState(value: 2, options: [1, 2, 3, 5])
+            s.controls["m.MovieFrameRate"] = ControlState(value: 6, options: [1, 3, 5, 6])
+            s.controls["m.MovieFileFormat"] = ControlState(value: 8, options: [1, 5, 8, 9])
+            s.controls["m.FlogRecording"] = ControlState(value: 1, options: [1, 2])
+        }
+        if scene == .astro {
+            s.astro = true
+            s.loupe = true
+            s.controls["focus"]?.value = 1
+            s.star = FujiStarFocus.Reading(hfd: 3.4, peak: 0.6, stars: 4)
+            s.starHistory = (0..<60).map { 3.4 + 2.5 * abs(sin(Double($0) / 12)) }
+            s.starFocus = 512
+            s.scanning = "Pass 2, 3 of 7"
         }
         if scene == .crop {
             s.cropMask = .r65x24

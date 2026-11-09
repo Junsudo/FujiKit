@@ -20,7 +20,7 @@ let package = Package(
             dependencies: ["FujiPTP", "FujiXSDK"]),
         .executableTarget(
             name: "fuji-unit-test",
-            dependencies: ["FujiPTP", "CFujiXSDK"]),
+            dependencies: ["FujiPTP", "CFujiXSDK", "FujiXSDK"]),
         .executableTarget(
             name: "fuji-cli",
             dependencies: ["FujiPTP", "FujiXSDK"]),

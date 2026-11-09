@@ -546,12 +546,12 @@ public final class XSDKCamera: @unchecked Sendable {
         try call("CapProp") { h in values.withUnsafeMutableBufferPointer { fx_cap_prop3(h, code, first, &count, $0.baseAddress) } }
         return values
     }
-    fileprivate func getProp2(_ code: Int, _ first: Int) throws -> Int {
+    public func getProp2(_ code: Int, _ first: Int) throws -> Int {
         var v = 0
         try call("GetProp") { fx_get_prop2($0, code, first, &v) }
         return v
     }
-    fileprivate func setProp2(_ code: Int, _ first: Int, _ v: Int) throws {
+    public func setProp2(_ code: Int, _ first: Int, _ v: Int) throws {
         try call("SetProp") { fx_set_prop2($0, code, first, v) }
     }
 
@@ -572,6 +572,63 @@ public final class XSDKCamera: @unchecked Sendable {
         var opt = 0, af = 0
         try call("ReleaseEx") { fx_release_ex($0, 0x0001_0000 | 0x0002_0000 | 0x2 | 0x1, &opt, &af) }
         return af
+    }
+
+    // MARK: Movie
+
+    /// XSDK_MODE: below 0x100 still, 0x100 and up movie.
+    public func mode() -> Int? {
+        var v = 0
+        return (try? call("GetMode") { fx_get_mode($0, &v) }) != nil ? v : nil
+    }
+    public func modes() -> [Int] { (try? list("CapMode") { fx_cap_mode($0, $1, $2) }) ?? [] }
+    public func setMode(_ mode: Int) throws { try whenReady { try call("SetMode") { fx_set_mode($0, mode) } } }
+
+    public enum Recording: Sendable { case unavailable, standby, recording, storing }
+    public func recording() -> Recording? {
+        var v = 0
+        guard (try? call("GetRecordingStatus") { fx_rec_status($0, &v) }) != nil else { return nil }
+        if v & 0x4 != 0 { return .recording }
+        if v & 0x8 != 0 { return .storing }
+        if v & 0x2 != 0 { return .standby }
+        return .unavailable
+    }
+    public func startRecording() throws {
+        var opt = 0, af = 0
+        try call("ReleaseEx REC start") { fx_release_ex($0, 0x0004_0000, &opt, &af) }
+    }
+    public func stopRecording() throws {
+        var opt = 0, af = 0
+        try call("ReleaseEx REC stop") { fx_release_ex($0, 0x4, &opt, &af) }
+    }
+    /// GetMovieRecordingTime 0x3639 or GetMovieRemainingTime 0x363A, in seconds.
+    public func movieTime(_ code: Int) -> Int? {
+        var h = 0, m = 0, sec = 0
+        guard (try? call("GetMovieTime") { fx_get_hms($0, code, &h, &m, &sec) }) != nil else { return nil }
+        return h * 3600 + m * 60 + sec
+    }
+
+    fileprivate func movieGet(_ name: String) throws -> Int {
+        var v = 0
+        try call("Get" + name) { fx_movie_get_l("XSDK_Get" + name, $0, &v) }
+        return v
+    }
+    fileprivate func movieSet(_ name: String, _ v: Int) throws { try call("Set" + name) { fx_movie_set_l("XSDK_Set" + name, $0, v) } }
+    fileprivate func movieCap(_ name: String) throws -> [Int] {
+        try list("Cap" + name) { h, n, l in fx_movie_cap_l("XSDK_Cap" + name, h, n, l) }
+    }
+    fileprivate func movieShutter() throws -> Int {
+        var v: Int64 = 0
+        try call("GetMovieShutterSpeed") { fx_movie_get_shutter($0, &v) }
+        return Int(v)
+    }
+    fileprivate func setMovieShutter(_ v: Int) throws { try call("SetMovieShutterSpeed") { fx_movie_set_shutter($0, Int64(v)) } }
+    fileprivate func capMovieShutter() throws -> [Int] {
+        var n = 0
+        try call("CapMovieShutterSpeed") { fx_movie_cap_shutter($0, &n, nil) }
+        var values = [Int64](repeating: 0, count: max(0, n))
+        try call("CapMovieShutterSpeed") { fx_movie_cap_shutter($0, &n, &values) }
+        return values.prefix(n).map(Int.init)
     }
 
     /// What the buttons can do here; the list goes to controls.log.
@@ -688,7 +745,7 @@ public final class XSDKCamera: @unchecked Sendable {
 /// One adjustable camera setting: how to ask what is allowed right now, read
 /// it, write it, and show it. The tether screen is built from this table.
 public struct XSDKControl: Identifiable, @unchecked Sendable {
-    public enum Group { case exposure, shooting, look, focus, view, camera }
+    public enum Group { case exposure, shooting, look, focus, view, camera, recording, audio, monitor, output, timecode }
     public let id: String
     public let title: String
     public let group: Group
@@ -696,6 +753,8 @@ public struct XSDKControl: Identifiable, @unchecked Sendable {
     public let read: (XSDKCamera) throws -> Int
     public let write: (XSDKCamera, Int) throws -> Void
     public let label: (Int) -> String
+    /// Only offered in movie mode, where most still settings are refused.
+    public var movie = false
 
     private static func prop(_ id: String, _ title: String, cap: Int, set: Int, get: Int,
                              group: Group = .look, label: @escaping (Int) -> String) -> XSDKControl {
@@ -808,4 +867,65 @@ public struct XSDKControl: Identifiable, @unchecked Sendable {
         prop("chromeblue", "CHROME BLUE", cap: 0x2195, set: 0x2168, get: 0x2169, label: XSDKValues.effectLabel),
         prop("skin", "SKIN", cap: 0x2194, set: 0x2162, get: 0x2163, label: XSDKValues.effectLabel),
     ]
+}
+
+extension XSDKControl {
+    private static func movieCall(_ id: String, _ title: String, _ name: String, group: Group, label: @escaping (Int) -> String) -> XSDKControl {
+        XSDKControl(id: id, title: title, group: group, cap: { try $0.movieCap(name) }, read: { try $0.movieGet(name) },
+                    write: { try $0.movieSet(name, $1) }, label: label, movie: true)
+    }
+
+    /// Where a movie setting goes in the panel, from its SDK name.
+    private static func movieGroup(_ name: String) -> Group {
+        let n = name.lowercased()
+        if ["mic", "wind", "lowcut", "headphone", "xlr", "recvolume"].contains(where: n.contains) { return .audio }
+        if n.contains("timecode") { return .timecode }
+        if ["hdmi", "atomos"].contains(where: n.contains) { return .output }
+        if ["zebra", "waveform", "parade", "vectorscope", "recframe", "tally", "datalevel", "anamorphicdesqueeze"].contains(where: n.contains) { return .monitor }
+        if ["af", "focus", "eye", "subject", "face", "fulltimemanual", "mfassist"].contains(where: n.contains) { return .focus }
+        if ["film", "tone", "noise", "nr", "sharp", "color", "peripheral", "flicker"].contains(where: n.contains) { return .look }
+        return .recording
+    }
+
+    /// Names the generated table could not give, from the still equivalents.
+    private static func movieLabel(_ name: String, _ table: [Int: String]) -> (Int) -> String {
+        let n = name.lowercased()
+        let fallback: (Int) -> String
+        if n.contains("film") { fallback = XSDKValues.filmLabel }
+        else if n.contains("noise") || n == "interframenr" { fallback = XSDKValues.noiseReductionLabel }
+        else if n.contains("tone") { fallback = XSDKValues.toneLabel }
+        else if n.contains("sharp") || n.contains("color") { fallback = XSDKValues.tensLabel }
+        else if n.contains("mfassist") { fallback = XSDKValues.mfAssistLabel }
+        else if n.contains("facedetection") || n.contains("peripheral") || n.contains("fulltime") { fallback = XSDKValues.onOffLabel }
+        else { fallback = { "\($0)" } }
+        return { table[$0] ?? fallback($0) }
+    }
+
+    private static func readable(_ name: String) -> String {
+        var t = name.hasPrefix("Movie") ? String(name.dropFirst(5)) : name
+        t = t.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
+        return t.uppercased()
+    }
+
+    /// Movie mode: its own exposure calls, and every one-value movie setting
+    /// the SDK lists for this camera.
+    public static let movieAll: [XSDKControl] = {
+        var list: [XSDKControl] = [
+            XSDKControl(id: "mshutter", title: "SHUTTER", group: .exposure, cap: { try $0.capMovieShutter() },
+                        read: { try $0.movieShutter() }, write: { try $0.setMovieShutter($1) }, label: XSDKValues.shutterLabel, movie: true),
+            movieCall("maperture", "APERTURE", "MovieAperture", group: .exposure, label: XSDKValues.apertureLabel),
+            movieCall("miso", "ISO", "MovieSensitivity", group: .exposure, label: XSDKValues.isoLabel),
+            movieCall("mev", "EV", "MovieExposureBias", group: .exposure, label: XSDKValues.evLabel),
+            movieCall("mwb", "WB", "MovieWBMode", group: .exposure, label: XSDKValues.wbLabel),
+            movieCall("mkelvin", "COLOR TEMP", "MovieWBColorTemp", group: .exposure) { "\($0) K" },
+            movieCall("mdr", "DR", "MovieDynamicRange", group: .exposure, label: XSDKValues.dynamicRangeLabel),
+            movieCall("mmetering", "METERING", "MovieMeteringMode", group: .exposure, label: XSDKValues.meteringLabel),
+        ]
+        for row in FujiMovieTable.rows {
+            list.append(XSDKControl(id: "m." + row.name, title: readable(row.name), group: movieGroup(row.name),
+                                    cap: { try $0.capProp(row.cap) }, read: { try $0.getProp(row.get) },
+                                    write: { try $0.setProp(row.set, $1) }, label: movieLabel(row.name, row.labels), movie: true))
+        }
+        return list
+    }()
 }
