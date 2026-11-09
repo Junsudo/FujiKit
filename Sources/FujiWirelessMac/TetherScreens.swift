@@ -613,6 +613,45 @@ struct TetherShootingView: View {
     }
 }
 
+/// Tap for a step; hold and the lens keeps moving until let go.
+private struct TetherHoldButton: View {
+    let symbol: String
+    let help: String
+    let tap: () -> Void
+    let hold: () -> Void
+    let release: () -> Void
+    @State private var pressedAt: Date?
+    @State private var holding = false
+    @State private var timer: Task<Void, Never>?
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 13))
+            .foregroundStyle(holding ? TetherTheme.accent : TetherTheme.text2)
+            .frame(width: 30, height: 28)
+            .background(RoundedRectangle(cornerRadius: 6).fill(pressedAt != nil ? TetherTheme.control : .clear))
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard pressedAt == nil else { return }
+                    pressedAt = Date()
+                    timer = Task {
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        guard !Task.isCancelled else { return }
+                        holding = true
+                        hold()
+                    }
+                }
+                .onEnded { _ in
+                    timer?.cancel()
+                    if holding { release() } else { tap() }
+                    holding = false
+                    pressedAt = nil
+                })
+            .help(help)
+    }
+}
+
 /// A row of choices where the current one is always in view.
 private struct TetherModeStrip: View {
     let values: [Int]
@@ -698,6 +737,13 @@ private struct TetherTopBar: View {
             if tether.isMovie, let left = tether.remainingSeconds {
                 status("film", Self.clock(left), tint: TetherTheme.text2)
             }
+            if tether.isMovie, let tc = tether.timecode {
+                Text(tc).font(.system(size: 12, weight: .medium)).monospacedDigit().foregroundStyle(TetherTheme.text2)
+            }
+            if tether.isMovie, let levels = tether.micLevels { TetherMicMeter(levels: levels) }
+            if let heat = tether.heatWarning, heat >= 2 {
+                status("thermometer.high", heat == 3 ? "Hot" : "Warm", tint: heat == 3 ? TetherTheme.bad : TetherTheme.accent)
+            }
             if tether.recording == .recording {
                 HStack(spacing: 6) {
                     Circle().fill(TetherTheme.bad).frame(width: 8, height: 8)
@@ -748,6 +794,7 @@ private struct TetherTopBar: View {
                 ForEach(TetherGridColor.allCases) { Text($0.label).tag($0) }
             }
             .pickerStyle(.inline)
+            Button("Show This Grid on the Camera") { tether.sendGridToCamera() }
             Divider()
             Button("Overlay from File…") { tether.chooseOverlayFile() }
             if tether.overlayImage != nil {
@@ -965,8 +1012,12 @@ private struct TetherFocusPill: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            IconButton(symbol: "chevron.left.2", help: "Nearer, large step (⇧[)") { tether.nudgeFocus(steps: 10) }
-            IconButton(symbol: "chevron.left", help: "Nearer, smallest step ([)") { tether.nudgeFocus(steps: 1) }
+            TetherHoldButton(symbol: "chevron.left.2", help: "Nearer, ten steps (⇧[); hold to drive fast",
+                             tap: { tether.nudgeFocus(steps: 10) }, hold: { tether.startFocusDrive(nearer: true, fast: true) },
+                             release: { tether.stopFocusDrive() })
+            TetherHoldButton(symbol: "chevron.left", help: "Nearer, smallest step ([); hold to drive slowly",
+                             tap: { tether.nudgeFocus(steps: 1) }, hold: { tether.startFocusDrive(nearer: true, fast: false) },
+                             release: { tether.stopFocusDrive() })
             Text("MOD").font(.system(size: 9, weight: .semibold)).foregroundStyle(TetherTheme.text3)
             GeometryReader { geo in
                 let w = geo.size.width
@@ -1002,8 +1053,12 @@ private struct TetherFocusPill: View {
             .frame(width: 200)
             .padding(.horizontal, 4)
             Text("∞").font(.system(size: 12, weight: .semibold)).foregroundStyle(TetherTheme.text3)
-            IconButton(symbol: "chevron.right", help: "Farther, smallest step (])") { tether.nudgeFocus(steps: -1) }
-            IconButton(symbol: "chevron.right.2", help: "Farther, large step (⇧])") { tether.nudgeFocus(steps: -10) }
+            TetherHoldButton(symbol: "chevron.right", help: "Farther, smallest step (]); hold to drive slowly",
+                             tap: { tether.nudgeFocus(steps: -1) }, hold: { tether.startFocusDrive(nearer: false, fast: false) },
+                             release: { tether.stopFocusDrive() })
+            TetherHoldButton(symbol: "chevron.right.2", help: "Farther, ten steps (⇧]); hold to drive fast",
+                             tap: { tether.nudgeFocus(steps: -10) }, hold: { tether.startFocusDrive(nearer: false, fast: true) },
+                             release: { tether.stopFocusDrive() })
             Rectangle().fill(TetherTheme.line).frame(width: 1, height: 18).padding(.horizontal, 4)
             IconButton(symbol: "plus.magnifyingglass", isOn: tether.loupe, help: "Magnify the middle and measure stars") { tether.toggleLoupe() }
             Menu {
@@ -1011,6 +1066,9 @@ private struct TetherFocusPill: View {
                 Button("Go to Star Focus") { tether.goToStarFocus() }.disabled(tether.starFocus == nil)
                 Divider()
                 Button("Find Star Focus") { tether.findStarFocus() }
+                Divider()
+                Button("AF Range: Near End Here") { tether.setLimiterEnd(nearEnd: true) }
+                Button("AF Range: Far End Here") { tether.setLimiterEnd(nearEnd: false) }
             } label: {
                 Image(systemName: "star").font(.system(size: 13))
             }
@@ -1577,6 +1635,38 @@ private struct TetherScopes: View {
     }
 }
 
+/// Camera L and R as two short bars, the way the body shows them.
+private struct TetherMicMeter: View {
+    let levels: [Int]
+
+    var body: some View {
+        VStack(spacing: 2) {
+            bar(levels[0], hold: levels[1])
+            bar(levels[2], hold: levels[3])
+        }
+        .frame(width: 70)
+        .help("Audio level, L and R")
+    }
+
+    private func bar(_ peak: Int, hold: Int) -> some View {
+        let warn1 = levels.count > 8 && levels[8] > 0 ? levels[8] : 16
+        let warn2 = levels.count > 9 && levels[9] > 0 ? levels[9] : 19
+        return GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(TetherTheme.control)
+                if peak >= 0 {
+                    Capsule().fill(peak >= warn2 ? TetherTheme.bad : peak >= warn1 ? TetherTheme.accent : TetherTheme.good)
+                        .frame(width: geo.size.width * Double(peak) / 20)
+                }
+                if hold > 0 {
+                    Rectangle().fill(TetherTheme.text).frame(width: 2).offset(x: geo.size.width * Double(hold) / 20 - 1)
+                }
+            }
+        }
+        .frame(height: 4)
+    }
+}
+
 private struct TetherPulseHistogram: View {
     @ObservedObject var pulse: TetherPulse
     let onPicture: Bool
@@ -1906,6 +1996,7 @@ struct TetherInspector: View {
                     if let count = tether.shutterCount { fact("Shutter count", count.formatted()) }
                     if let lens = tether.lensName { fact("Lens", lens) }
                     if let firmware = tether.firmware { fact("Firmware", firmware) }
+                    field("Camera name", $tether.cameraName, submit: tether.applyCameraName)
                     HStack {
                         Text("Clock").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
                         Spacer()

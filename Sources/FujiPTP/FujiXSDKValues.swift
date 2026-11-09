@@ -144,7 +144,46 @@ public enum XSDKValues {
     }
     public static func levelLabel(_ v: Int) -> String { [1: "Off", 2: "2D", 3: "3D"][v] ?? "\(v)" }
     public static func colorSpaceLabel(_ v: Int) -> String { [1: "sRGB", 2: "Adobe RGB"][v] ?? "\(v)" }
-    public static func focusLimiterLabel(_ v: Int) -> String { v == 1 ? "Off" : (2...4).contains(v) ? "Range \(v - 1)" : "\(v)" }
+    /// SDK_FOCUS_LIMITER: 1 off, 2 the custom one set from the lens position,
+    /// 3 and 4 the body's presets.
+    public static func focusLimiterLabel(_ v: Int) -> String { [1: "Off", 2: "Custom", 3: "Preset 1", 4: "Preset 2"][v] ?? "\(v)" }
+
+    /// XSDK_GetErrorDetails, XSDK_ERROR_DETAIL_* in XAPI.H (S1 is the half
+    /// press). Each is its own bit; the manual says only "the function currently
+    /// running", so whether two ever come together is not known. The raw code
+    /// goes on the end so a camera can settle it.
+    public static func busyReason(_ bits: Int) -> String {
+        let names: [(Int, String)] = [(0x1, "half-pressed"), (0x2, "AE lock is on"), (0x4, "AF lock is on"), (0x8, "instant AF is running"),
+                                      (0x10, "AF-ON is running"), (0x20, "a picture is being taken"), (0x40, "the self-timer is counting"),
+                                      (0x80, "a movie is recording"), (0x100, "liveview is running"), (0x200, "pictures are still in its memory")]
+        let found = names.filter { bits & $0.0 != 0 }.map(\.1)
+        return (found.isEmpty ? "another operation" : found.joined(separator: ", ")) + String(format: " (0x%X)", bits)
+    }
+
+    /// SetCustomAutoPowerOff: 1 to 254 stand for 10 to 263 seconds by the
+    /// manual's words, 255 for never. Steps offered in the menu.
+    public static let customAutoPowerOffSteps = [1, 6, 21, 51, 81, 111, 171, 231, 254, 255]
+    public static func customAutoPowerOffLabel(_ v: Int) -> String {
+        if v == 255 { return "Never" }
+        guard (1...254).contains(v) else { return "\(v)" }
+        let s = v + 9
+        return s % 60 == 0 ? "\(s / 60) min" : s > 60 ? "\(s / 60) min \(s % 60) s" : "\(s) s"
+    }
+    public static func dateFormatLabel(_ v: Int) -> String { [1: "YY.MM.DD", 2: "DD.MM.YY", 3: "MM/DD/YY"][v] ?? "\(v)" }
+    /// TIME DIFFERENCE as one number of minutes. The SDK gives an hour of
+    /// -23 to +23 and minutes 0, 15, 30 or 45; the minutes take the hour's side.
+    /// How the camera writes -0:30 is not documented; it reads here as hour 0.
+    public static func minutesOffset(hour: Int, minute: Int) -> Int { hour * 60 + (hour < 0 ? -minute : minute) }
+    public static func hourMinute(_ minutes: Int) -> (hour: Int, minute: Int) { (minutes / 60, abs(minutes % 60)) }
+    public static func timeDifferenceLabel(_ v: Int) -> String {
+        let (h, m) = hourMinute(v)
+        return (v < 0 ? "-" : "+") + "\(abs(h)):" + String(format: "%02d", m)
+    }
+
+    public static func functionLockLabel(_ v: Int) -> String { [1: "Unlocked", 2: "All locked", 3: "Selected"][v] ?? "\(v)" }
+    public static func viewModeLabel(_ v: Int) -> String {
+        [1: "Eye sensor", 2: "EVF only", 3: "LCD only", 4: "EVF + eye sensor", 7: "ERF", 8: "Eye sensor on", 9: "Eye sensor off"][v] ?? "\(v)"
+    }
     public static func instantAFLabel(_ v: Int) -> String { [1: "AF-S", 2: "AF-C"][v] ?? "\(v)" }
     public static func signedLabel(_ v: Int) -> String { v > 0 ? "+\(v)" : "\(v)" }
     public static func mfAssistLabel(_ v: Int) -> String {

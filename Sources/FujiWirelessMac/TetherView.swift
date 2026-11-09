@@ -265,6 +265,12 @@ final class TetherSession: ObservableObject {
     @Published private(set) var recordSeconds: Int?
     @Published private(set) var remainingSeconds: Int?
     var isMovie: Bool { (cameraMode ?? 0) >= 0x100 }
+    /// Movie mode: L and R peak and hold blocks, 0 to 20; -1 hidden.
+    @Published private(set) var micLevels: [Int]?
+    @Published private(set) var timecode: String?
+    /// 1 none, 2 caution, 3 warning.
+    @Published private(set) var heatWarning: Int?
+    @Published var cameraName: String { didSet { UserDefaults.standard.set(cameraName, forKey: "tether.cameraName") } }
     private var areaLimits: (h: ClosedRange<Int>, v: ClosedRange<Int>, size: ClosedRange<Int>)?
     @Published private(set) var lensName: String?
     @Published private(set) var firmware: String?
@@ -480,6 +486,7 @@ final class TetherSession: ObservableObject {
         lockCamera = true
         artist = d.string(forKey: "tether.artist") ?? ""
         keywords = d.string(forKey: "tether.keywords") ?? ""
+        cameraName = d.string(forKey: "tether.cameraName") ?? ""
         caption = d.string(forKey: "tether.caption") ?? ""
         comment = d.string(forKey: "tether.comment") ?? ""
         copyright = d.string(forKey: "tether.copyright") ?? ""
@@ -674,6 +681,7 @@ final class TetherSession: ObservableObject {
                 await self?.setFocusRange(range)
                 let lens = cam.lensName()
                 await self?.setLensName(lens)
+                if let note = Self.syncClock(cam, always: false) { await self?.show(note, .info) }
             }
             return true
         }
@@ -866,6 +874,9 @@ final class TetherSession: ObservableObject {
         var recording: XSDKCamera.Recording?
         var recordSeconds: Int?
         var remainingSeconds: Int?
+        var mic: [Int]?
+        var timecode: String?
+        var heat: Int?
     }
 
     private func startPump(_ cam: XSDKCamera) {
@@ -988,6 +999,12 @@ final class TetherSession: ObservableObject {
                 if s.recording == .recording { s.recordSeconds = cam.movieTime(0x3639) }
             }
             if due.contains(.remaining) { s.remainingSeconds = cam.movieTime(0x363A) }
+            // Sound and time code matter while rolling; heat whenever in movie.
+            if due.contains(.recording) {
+                s.mic = cam.micLevels()
+                s.timecode = cam.timecode()
+            }
+            if due.contains(.remaining) || due.contains(.status) { s.heat = cam.temperatureWarning() }
         }
         let table = movie ? XSDKControl.movieAll : XSDKControl.all
         let everything = due.contains(.values) || due.contains(.options)
@@ -1087,6 +1104,12 @@ final class TetherSession: ObservableObject {
         }
         if let r = s.recordSeconds { recordSeconds = r }
         if let r = s.remainingSeconds { remainingSeconds = r }
+        if let m = s.mic { micLevels = m }
+        if let t = s.timecode { timecode = t }
+        if let h = s.heat {
+            if h >= 2, (heatWarning ?? 1) < h { show(h == 3 ? "Camera too hot: recording may stop" : "Camera getting warm", .warn) }
+            heatWarning = h
+        }
         shared.manualFocus = isManualFocus
         if let free = s.macFree { checkDisk(free) }
         adaptLiveView()
@@ -2401,6 +2424,99 @@ final class TetherSession: ObservableObject {
         show("Code \(clean): next shots are named for it", .ok)
     }
 
+    // MARK: Lens drive, limiter, camera screen
+
+    /// Held arrows: the lens keeps moving until let go.
+    func startFocusDrive(nearer: Bool, fast: Bool) {
+        guard let cam = camera, !isBlocked else { return }
+        let manual = isManualFocus
+        if !manual { controls["focus"]?.value = 1 }
+        Task.detached { [weak self] in
+            if !manual {
+                try? cam.setProp(0x2201, 1)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+            if let failure = Self.attempt({ try cam.startFocusDrive(nearer: nearer, speed: fast ? 6 : 2) }) {
+                await self?.show("Focus: \(failure)", .warn)
+            }
+        }
+    }
+
+    func stopFocusDrive() {
+        guard let cam = camera else { return }
+        Task.detached { [weak self] in
+            try? cam.stopFocusDrive()
+            if let scale = cam.focusScale() { await self?.setFocusScale(scale) }
+        }
+    }
+
+    /// Where the lens is now becomes one end of the custom AF range, and that
+    /// range is switched on: stars stay found, close things stay out.
+    func setLimiterEnd(nearEnd: Bool) {
+        guard let cam = camera, !isBlocked else { return }
+        let limiter = XSDKControl.all.first { $0.id == "focuslimiter" }
+        Task.detached { [weak self] in
+            let failure = Self.attempt {
+                try cam.setLimiterEnd(nearEnd)
+                if let limiter { try cam.whenReady { try limiter.write(cam, 2) } }
+            }
+            await self?.limiterSet(failure, nearEnd: nearEnd)
+        }
+    }
+
+    private func limiterSet(_ failure: String?, nearEnd: Bool) {
+        if let failure { show("AF range: \(failure)", .warn); return }
+        controls["focuslimiter"]?.value = 2
+        show("AF range \(nearEnd ? "near" : "far") end set here", .ok)
+    }
+
+    /// Set on connect when the camera keeps HOME time and has drifted two
+    /// seconds or more; from the menu, always. In LOCAL the camera adds its
+    /// TIME DIFFERENCE, and which clock SetDateTime moves then is not documented.
+    func syncCameraClock() {
+        guard let cam = camera, !isBlocked else { return }
+        Task.detached { [weak self] in
+            let note = Self.syncClock(cam, always: true) ?? "Camera clock not set"
+            await self?.show(note, .ok)
+        }
+    }
+
+    nonisolated static func syncClock(_ cam: XSDKCamera, always: Bool) -> String? {
+        let world = (try? cam.getProp(0x4006)) ?? 1
+        let calendar = Calendar.current
+        let drift = (try? cam.clock()).flatMap { calendar.date(from: $0) }.map { $0.timeIntervalSinceNow }
+        if !always {
+            guard world == 1, let drift, abs(drift) >= 2 else { return nil }
+        }
+        do {
+            try cam.whenReady {
+                let now = Date().addingTimeInterval(0.5)
+                try cam.setClock(calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: now))
+            }
+        } catch { return "Camera clock: \(error.localizedDescription)" }
+        guard let drift else { return "Camera clock set to this Mac" }
+        return String(format: "Camera clock was %+.0f s off: set to this Mac", drift) + (world == 2 ? " (camera on LOCAL time)" : "")
+    }
+
+    func applyCameraName() {
+        let name = cameraName
+        apply("Camera named \(name)") { try $0.writeDeviceName(name) }
+    }
+
+    /// The app's grid drawn by the camera too, on its own screen.
+    func sendGridToCamera() {
+        let lines: [Int]
+        switch grid {
+        case .thirds, .diagonal: lines = [341, 683]
+        case .quarters: lines = [256, 512, 768]
+        case .golden: lines = [391, 633]
+        }
+        let color = [TetherGridColor.white: 7, .yellow: 6, .green: 2, .red: 4][gridColor] ?? 7
+        apply(grid == .diagonal ? "Thirds sent to the camera: it draws straight lines only" : "Grid sent to the camera") {
+            try $0.setFrameGrid(horizontal: lines, vertical: lines, width: 3, color: color, alpha: 2)
+        }
+    }
+
     func togglePin(_ id: String) {
         if let i = pinned.firstIndex(of: id) { pinned.remove(at: i) } else { pinned.append(id) }
     }
@@ -2610,6 +2726,9 @@ extension TetherSession {
             s.recording = .recording
             s.recordSeconds = 754
             s.remainingSeconds = 3 * 3600 + 12 * 60
+            s.micLevels = [13, 16, 11, 15, -1, -1, -1, -1, 16, 19, 0]
+            s.timecode = "01:02:03:12"
+            s.heatWarning = 2
             let movieFixed: [String: (Int, [Int])] = [
                 "mshutter": (20833, [10416, 20833, 41666]), "maperture": (400, [400, 560, 800]),
                 "miso": (800, [400, 800, 1600]), "mev": (0, [-10, 0, 10]),

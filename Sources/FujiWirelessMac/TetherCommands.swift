@@ -44,6 +44,7 @@ struct TetherCommands: Commands {
             Button("Reset Shooting Menu…") { tether.resetShootingSettings() }.disabled(!isConnected)
             Button("Turn Off Camera…") { tether.turnOffCamera() }.disabled(!isConnected)
             Divider()
+            Button("Set Camera Clock to This Mac") { tether.syncCameraClock() }.disabled(!isConnected)
             Button("Save Camera Settings…") { tether.backupCamera() }.disabled(!isConnected)
             Button("Restore Camera Settings…") { tether.restoreCamera() }.disabled(!isConnected)
             Divider()

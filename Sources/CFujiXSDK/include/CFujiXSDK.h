@@ -147,6 +147,17 @@ long fx_get_kelvin(void *handle, long *value);
 long fx_set_kelvin(void *handle, long value);
 long fx_set_comment(void *handle, const char *text);
 long fx_power_off(void *handle);
+long fx_error_details(void *handle, long *detail);
+long fx_focus_drive(void *handle, long setting, long direction, long speed);
+long fx_limiter_end(void *handle, long end, long mode);
+long fx_write_name(void *handle, const char *name);
+long fx_frame_grid(void *handle, long direction, long info[14]);
+long fx_transparent_frame(void *handle, long out[5]);
+long fx_mic_level(void *handle, long out[11]);
+long fx_get_hmsf(void *handle, long code, long *hours, long *minutes, long *seconds, long *frames);
+long fx_changed_properties(void *handle, void *list);
+long fx_send_raw(void *handle, unsigned char *data, unsigned long size);
+long fx_convert_raw(void *handle, long quality);
 long fx_crop_frame(void *handle, long out[8]);
 long fx_get_mode(void *handle, long *mode);
 long fx_set_mode(void *handle, long mode);
@@ -173,5 +184,15 @@ long fx_set_prop0(void *handle, long apiCode);
 long fx_set_prop1(void *handle, long apiCode, long p1);
 long fx_get_prop1(void *handle, long apiCode, long *p1);
 long fx_cap_prop2(void *handle, long apiCode, long *num, long *list);
+
+long fx_zone_custom_cap(void *handle, long *num, long *out);
+long fx_zone_custom_get(void *handle, long mode, long hv[2]);
+long fx_zone_custom_set(void *handle, long mode, long h, long v);
+long fx_get_datetime(void *handle, long out[6]);
+long fx_set_datetime(void *handle, long year, long month, long day, long hour, long minute, long second);
+long fx_get_time_diff(void *handle, long *hour, long *minute);
+long fx_set_time_diff(void *handle, long hour, long minute);
+long fx_custom_apo_range(void *handle, long *lo, long *hi);
+long fx_time_diff_cap(void *handle, long *nh, long *nm, long *hours, long *minutes);
 
 #endif

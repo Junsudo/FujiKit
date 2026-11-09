@@ -252,3 +252,49 @@ long fx_movie_cap_shutter(void *h, long *n, long long *l) { OPT(f_plpll, "XSDK_C
 long fx_get_hms(void *h, long code, long *hh, long *mm, long *ss) { return p_get(h, code, 3L, hh, mm, ss); }
 // GetCropAreaFrameInfo: x, y, horizontal and vertical length, colour, alpha.
 long fx_crop_frame(void *h, long out[8]) { return p_get(h, 0x2269L, 1L, out); }
+
+// Documented in the manual, plain or SetProp/GetProp shaped.
+long fx_error_details(void *h, long *detail) { OPT(f_pl, "XSDK_GetErrorDetails"); return f(h, detail); }
+long fx_focus_drive(void *h, long setting, long direction, long speed) { return p_set(h, 0x2275L, 3L, setting, direction, speed); }
+long fx_limiter_end(void *h, long end, long mode) { return p_set(h, 0x226AL, 2L, end, mode); }
+long fx_write_name(void *h, const char *name) {
+    static long (*f)(void *, const char *);
+    if (!f) f = (long (*)(void *, const char *))dlsym(lib, "XSDK_WriteDeviceName");
+    return f ? f(h, name) : -1;
+}
+// SDK_FrameGuideGridInfo: lGridH[5], lGridV[5], widths H and V, colour index, alpha.
+long fx_frame_grid(void *h, long direction, long info[14]) { return p_set(h, 0x4211L, 2L, direction, info); }
+long fx_transparent_frame(void *h, long out[5]) { return p_get(h, 0x424AL, 1L, out); }
+long fx_mic_level(void *h, long out[11]) { return p_get(h, 0x3922L, 1L, out); }
+long fx_get_hmsf(void *h, long code, long *hh, long *mm, long *ss, long *ff) { return p_get(h, code, 4L, hh, mm, ss, ff); }
+
+// Not in the manual or the public headers; shapes read from the SDK's own
+// debug strings. Only for experiments from the command line.
+long fx_changed_properties(void *h, void *list) {
+    static long (*f)(void *, void *);
+    if (!f) f = (long (*)(void *, void *))dlsym(lib, "XSDK_GetChangedProperty");
+    return f ? f(h, list) : -1;
+}
+long fx_send_raw(void *h, unsigned char *data, unsigned long size) {
+    static long (*f)(void *, unsigned char *, unsigned long);
+    if (!f) f = (long (*)(void *, unsigned char *, unsigned long))dlsym(lib, "XSDK_SendRAWFromPC");
+    return f ? f(h, data, size) : -1;
+}
+long fx_convert_raw(void *h, long quality) { OPT(f_l, "XSDK_ConvertRAWImage"); return f(h, quality); }
+
+// AF ZONE CUSTOM: SDK_AFZoneCustomCapablity is mode + min (h, v) + max (h, v),
+// five longs; SDK_AFZoneCustom is (h, v).
+long fx_zone_custom_cap(void *h, long *num, long *out) { return p_cap(h, 0x2287L, 2L, num, out); }
+long fx_zone_custom_get(void *h, long mode, long hv[2]) { return p_get(h, 0x2289L, 2L, mode, hv); }
+long fx_zone_custom_set(void *h, long mode, long hh, long vv) {
+    long hv[2] = { hh, vv };
+    return p_set(h, 0x2288L, 2L, mode, hv);
+}
+// Clock.
+long fx_get_datetime(void *h, long o[6]) { return p_get(h, 0x4002L, 6L, &o[0], &o[1], &o[2], &o[3], &o[4], &o[5]); }
+long fx_set_datetime(void *h, long y, long mo, long d, long hh, long mi, long s) { return p_set(h, 0x4001L, 6L, y, mo, d, hh, mi, s); }
+long fx_get_time_diff(void *h, long *hh, long *mm) { return p_get(h, 0x4008L, 2L, hh, mm); }
+long fx_set_time_diff(void *h, long hh, long mm) { return p_set(h, 0x4007L, 2L, hh, mm); }
+// Custom AUTO POWER OFF ("2 MIN" slot): min and max.
+long fx_custom_apo_range(void *h, long *lo, long *hi) { return p_cap(h, 0x4237L, 2L, lo, hi); }
+long fx_time_diff_cap(void *h, long *nh, long *nm, long *hours, long *minutes) { return p_cap(h, 0x4012L, 4L, nh, nm, hours, minutes); }

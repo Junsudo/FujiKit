@@ -350,6 +350,7 @@ func runScript(_ cam: XSDKCamera, path: String) {
         }
     }.start()
     func control(_ id: String) -> XSDKControl? { XSDKControl.all.first { $0.id == id } }
+    var kept: [String: Int] = [:]
     for line in ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "").split(separator: "\n") {
         let w = line.split(separator: " ", maxSplits: 2).map(String.init)
         guard !w.isEmpty, !w[0].hasPrefix("#") else { continue }
@@ -368,10 +369,27 @@ func runScript(_ cam: XSDKCamera, path: String) {
                 let value = options.first { c.label($0) == w[2] } ?? Int(w[2]) ?? 0
                 try cam.whenReady { try c.write(cam, value) }
                 say("\(w[1]) -> \(c.label(try c.read(cam)))")
+            case "keep":
+                for id in w.dropFirst().joined(separator: " ").split(separator: " ").map(String.init) {
+                    let c = control(id)!
+                    kept[id] = try c.read(cam)
+                    say("kept \(id) = \(c.label(kept[id]!))")
+                }
+            case "putback":
+                let ids = w.count > 1 ? w.dropFirst().joined(separator: " ").split(separator: " ").map(String.init) : Array(kept.keys)
+                for id in ids {
+                    guard let c = control(id), let v = kept[id] else { continue }
+                    do { try cam.whenReady { try c.write(cam, v) }; say("put back \(id) = \(c.label(try c.read(cam)))") }
+                    catch { say("put back \(id): \(error)") }
+                }
             case "lock":
                 let lock: XSDKCamera.Lock = w[1] == "ae" ? .exposure : w[1] == "af" ? .focus : .whiteBalance
                 try cam.whenReady { try cam.setLock(lock, on: w[2] == "on") }
                 say("lock \(w[1]) \(w[2]): \(String(describing: cam.locks()))")
+            case "clock":
+                let c = try cam.clock()
+                say("camera clock \(c.year!)-\(c.month!)-\(c.day!) \(c.hour!):\(c.minute!):\(c.second!), Mac \(Date())")
+            case "zones": say("zone custom limits \(cam.zoneCustomLimits().sorted { $0.key < $1.key }.map { "\($0.key): h \($0.value.h) v \($0.value.v)" })")
             case "locks": say("\(String(describing: cam.locks()))")
             case "priority":
                 try cam.setPriority(Int(w[1])!)
@@ -405,6 +423,31 @@ func runScript(_ cam: XSDKCamera, path: String) {
                     let at = (try? cam.focusPosition()) ?? -1
                     say("pos \(at) scale \(cam.focusScale().map { String(format: "%.4f", $0.current) } ?? "-")")
                 }
+            case "transparent": say("transparent frame \(String(describing: cam.transparentFrame()))")
+            case "changed":
+                // Undocumented: what has changed since the last call.
+                if let list = cam.changedProperties() {
+                    say("changed \(list.count): " + list.prefix(40).map { String(format: "0x%04X=%@", $0.code, "\($0.values[0])") }.joined(separator: " "))
+                } else { say("changed: call failed") }
+            case "rawconv":
+                // Undocumented: send a RAF, ask for a conversion, see what comes back.
+                do {
+                    let data = try Data(contentsOf: URL(fileURLWithPath: w[1]))
+                    try cam.sendRAW(data)
+                    say("sent \(data.count) bytes")
+                    try cam.convertRAW(quality: Int(w.count > 2 ? w[2] : "1") ?? 1)
+                    say("converted; image info \(String(describing: try? cam.peekImage()))")
+                } catch { say("rawconv: \(error.localizedDescription)") }
+            case "drive":
+                try cam.startFocusDrive(nearer: w[1] == "near", speed: 3)
+                usleep(800_000)
+                try cam.stopFocusDrive()
+                say("drove \(w[1]): pos \(String(describing: try? cam.focusPosition()))")
+            case "limiter":
+                try cam.setLimiterEnd(w[1] == "a")
+                say("limiter end \(w[1]) set; range \(cam.limiterRange())")
+            case "movie-extras":
+                say("mic \(String(describing: cam.micLevels())) tc \(cam.timecode() ?? "-") heat \(String(describing: cam.temperatureWarning()))")
             case "cropframe": say("crop frame \(String(describing: cam.cropFrame()))")
             case "limits": say("area limits \(String(describing: cam.focusAreaLimits()))")
             case "area":

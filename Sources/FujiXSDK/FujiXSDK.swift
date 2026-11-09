@@ -28,8 +28,14 @@ public enum FujiXSDK {
         public let what: String
         public let apiCode: Int
         public let errCode: Int
+        /// Why a camera "running another function" was busy, from XSDK_GetErrorDetails.
+        public var busyWith: String?
+        public init(what: String, apiCode: Int, errCode: Int, busyWith: String? = nil) {
+            self.what = what; self.apiCode = apiCode; self.errCode = errCode; self.busyWith = busyWith
+        }
         public var errorDescription: String? {
-            "\(what) failed: \(XSDKValues.errorName(errCode)) (api 0x\(String(apiCode, radix: 16)), err 0x\(String(errCode, radix: 16)))"
+            if let busyWith { return "the camera is busy: \(busyWith)" }
+            return "\(what) failed: \(XSDKValues.errorName(errCode)) (api 0x\(String(apiCode, radix: 16)), err 0x\(String(errCode, radix: 16)))"
         }
         public var isCommunication: Bool { errCode == 0x2001 || errCode == 0x2002 }
     }
@@ -97,7 +103,12 @@ public enum FujiXSDK {
     static func lastError(_ what: String, handle: UnsafeMutableRawPointer?) -> Failure {
         var api = 0, code = 0
         _ = fx_get_error(handle, &api, &code)
-        return Failure(what: what, apiCode: api, errCode: code)
+        var busy: String?
+        if code == 0x1017, let handle {
+            var detail = 0
+            if fx_error_details(handle, &detail) == 0 { busy = XSDKValues.busyReason(detail) }
+        }
+        return Failure(what: what, apiCode: api, errCode: code, busyWith: busy)
     }
 }
 
@@ -644,6 +655,83 @@ public final class XSDKCamera: @unchecked Sendable {
         return values.prefix(n).map(Int.init)
     }
 
+    // MARK: Documented extras
+
+    /// The lens driven continuously until `stopFocusDrive`; speed 1 (slowest) to 8.
+    public func startFocusDrive(nearer: Bool, speed: Int) throws {
+        try call("SetFocusOperation") { fx_focus_drive($0, 1, nearer ? 0 : 1, min(8, max(1, speed)) * 10) }
+    }
+    public func stopFocusDrive() throws {
+        try call("SetFocusOperation stop") { fx_focus_drive($0, 2, 0, 10) }
+    }
+
+    /// The lens's current position becomes end A or B of the custom focus limiter.
+    public func setLimiterEnd(_ a: Bool) throws {
+        try whenReady { try call("SetFocusLimiterPos") { fx_limiter_end($0, a ? 1 : 2, 2) } }
+    }
+
+    public func writeDeviceName(_ name: String) throws {
+        try call("WriteDeviceName") { fx_write_name($0, String(name.prefix(31))) }
+    }
+
+    /// Lines on the camera's own screen, in 1024ths across and down; colour
+    /// 0 black, 1 blue, 2 green, 3 cyan, 4 red, 5 violet, 6 yellow, 7 white.
+    public func setFrameGrid(horizontal: [Int], vertical: [Int], width: Int, color: Int, alpha: Int) throws {
+        var info = [Int](repeating: 0, count: 14)
+        for (i, v) in horizontal.prefix(4).enumerated() { info[i] = v }
+        for (i, v) in vertical.prefix(4).enumerated() { info[5 + i] = v }
+        info[10] = width; info[11] = width; info[12] = color; info[13] = alpha
+        try whenReady { try call("SetFrameGuideGridInfo") { h in info.withUnsafeMutableBufferPointer { fx_frame_grid(h, 1, $0.baseAddress) } } }
+    }
+
+    /// The see-through frame the body draws: x, y, width, height in 1024ths, and alpha.
+    public func transparentFrame() -> [Int]? {
+        var out = [Int](repeating: 0, count: 5)
+        guard (try? call("GetTransparentFrameInfo") { h in out.withUnsafeMutableBufferPointer { fx_transparent_frame(h, $0.baseAddress) } }) != nil else { return nil }
+        return out
+    }
+
+    /// Movie mode only: peak and hold blocks 0 to 20 (-1 hidden) for camera L
+    /// and R, XLR 1 and 2, then the two warning blocks and mic (0) or line (1).
+    public func micLevels() -> [Int]? {
+        var out = [Int](repeating: -1, count: 11)
+        guard (try? call("GetMicLevelIndicator") { h in out.withUnsafeMutableBufferPointer { fx_mic_level(h, $0.baseAddress) } }) != nil else { return nil }
+        return out
+    }
+
+    /// Movie mode only: the current time code, HH:MM:SS:FF.
+    public func timecode() -> String? {
+        var h = 0, m = 0, s = 0, f = 0
+        guard (try? call("GetTimeCodeCurrentValue") { fx_get_hmsf($0, 0x3810, &h, &m, &s, &f) }) != nil else { return nil }
+        return String(format: "%02d:%02d:%02d:%02d", h, m, s, f)
+    }
+
+    /// Movie mode only: 1 none, 2 caution (yellow), 3 warning (red).
+    public func temperatureWarning() -> Int? { try? getProp(0x4278) }
+
+    // MARK: Undocumented, for experiments
+
+    /// XSDK_GetChangedProperty: a count, then (apiCode, ten longs) entries.
+    public func changedProperties() -> [(code: Int, values: [Int])]? {
+        var buffer = [UInt8](repeating: 0, count: 2 + 200 * 48)
+        guard (try? call("GetChangedProperty") { h in buffer.withUnsafeMutableBytes { fx_changed_properties(h, $0.baseAddress) } }) != nil else { return nil }
+        let count = min(200, Int(buffer[0]) | Int(buffer[1]) << 8)
+        return (0..<count).map { i in
+            let base = 2 + i * 48
+            func long(_ at: Int) -> Int {
+                Int(Int64(littleEndian: buffer[at..<(at + 8)].withUnsafeBytes { $0.loadUnaligned(as: Int64.self) }))
+            }
+            return (long(base), (0..<5).map { long(base + 8 + $0 * 8) })
+        }
+    }
+
+    public func sendRAW(_ data: Data) throws {
+        var bytes = [UInt8](data)
+        try call("SendRAWFromPC") { h in fx_send_raw(h, &bytes, UInt(bytes.count)) }
+    }
+
+    public func convertRAW(quality: Int) throws { try call("ConvertRAWImage") { fx_convert_raw($0, quality) } }
+
     /// What the buttons can do here; the list goes to controls.log.
     public func releaseModes() -> [Int] {
         (try? list("CapReleaseEx") { fx_cap_release_ex($0, $1, $2) }) ?? []
@@ -761,6 +849,64 @@ public final class XSDKCamera: @unchecked Sendable {
         guard (try? call("GetFocusLimiterRange") { fx_limiter_range($0, &n, &pairs) }) != nil else { return [] }
         return pairs
     }
+
+    /// ZONE CUSTOM 1 to 3: each slot's allowed (h, v), from CapAFZoneCustom.
+    public func zoneCustomLimits() -> [Int: (h: ClosedRange<Int>, v: ClosedRange<Int>)] {
+        var n = 0
+        guard (try? call("CapAFZoneCustom") { fx_zone_custom_cap($0, &n, nil) }) != nil, n > 0, n < 16 else { return [:] }
+        var raw = [Int](repeating: 0, count: n * 5)
+        guard (try? call("CapAFZoneCustom") { h in raw.withUnsafeMutableBufferPointer { fx_zone_custom_cap(h, &n, $0.baseAddress) } }) != nil else { return [:] }
+        var out: [Int: (h: ClosedRange<Int>, v: ClosedRange<Int>)] = [:]
+        for i in 0..<min(n, raw.count / 5) {
+            let r = Array(raw[i * 5 ..< i * 5 + 5])
+            if r[1] <= r[3], r[2] <= r[4] { out[r[0]] = (r[1]...r[3], r[2]...r[4]) }
+        }
+        return out
+    }
+    public func zoneCustom(_ slot: Int) throws -> (h: Int, v: Int) {
+        var hv = [0, 0]
+        try call("GetAFZoneCustom") { h in hv.withUnsafeMutableBufferPointer { fx_zone_custom_get(h, slot, $0.baseAddress) } }
+        return (hv[0], hv[1])
+    }
+    public func setZoneCustom(_ slot: Int, h: Int, v: Int) throws {
+        try call("SetAFZoneCustom") { fx_zone_custom_set($0, slot, h, v) }
+    }
+
+    /// The camera's DATE/TIME as it reads it, no time zone attached.
+    public func clock() throws -> DateComponents {
+        var o = [Int](repeating: 0, count: 6)
+        try call("GetDateTime") { h in o.withUnsafeMutableBufferPointer { fx_get_datetime(h, $0.baseAddress) } }
+        return DateComponents(year: o[0], month: o[1], day: o[2], hour: o[3], minute: o[4], second: o[5])
+    }
+    public func setClock(_ c: DateComponents) throws {
+        try call("SetDateTime") { fx_set_datetime($0, c.year ?? 2026, c.month ?? 1, c.day ?? 1, c.hour ?? 0, c.minute ?? 0, c.second ?? 0) }
+    }
+    /// TIME DIFFERENCE in minutes, as hour * 60 plus the minutes on the hour's side.
+    public func timeDifference() throws -> Int {
+        var hh = 0, mm = 0
+        try call("GetTimeDifference") { fx_get_time_diff($0, &hh, &mm) }
+        return XSDKValues.minutesOffset(hour: hh, minute: mm)
+    }
+    public func setTimeDifference(_ minutes: Int) throws {
+        let (hh, mm) = XSDKValues.hourMinute(minutes)
+        try call("SetTimeDifference") { fx_set_time_diff($0, hh, mm) }
+    }
+    fileprivate func timeDifferenceOptions() -> [Int] {
+        var nh = 0, nm = 0
+        guard (try? call("CapTimeDifference") { fx_time_diff_cap($0, &nh, &nm, nil, nil) }) != nil,
+              (1...64).contains(nh), (1...8).contains(nm) else { return [] }
+        var hours = [Int](repeating: 0, count: nh), minutes = [Int](repeating: 0, count: nm)
+        guard (try? call("CapTimeDifference") { h in
+            hours.withUnsafeMutableBufferPointer { hp in minutes.withUnsafeMutableBufferPointer { mp in
+                fx_time_diff_cap(h, &nh, &nm, hp.baseAddress, mp.baseAddress) } } }) != nil else { return [] }
+        return Array(Set(hours.flatMap { hh in minutes.map { XSDKValues.minutesOffset(hour: hh, minute: $0) } })).sorted()
+    }
+    /// The custom "2 MIN" slot of AUTO POWER OFF, 1 to 255.
+    fileprivate func customAutoPowerOffOptions() -> [Int] {
+        var lo = 0, hi = 0
+        guard (try? call("CapCustomAutoPowerOff") { fx_custom_apo_range($0, &lo, &hi) }) != nil, lo >= 1, lo <= hi, hi <= 255 else { return [] }
+        return XSDKValues.customAutoPowerOffSteps.filter { (lo...hi).contains($0) }
+    }
 }
 
 /// One adjustable camera setting: how to ask what is allowed right now, read
@@ -865,6 +1011,46 @@ public struct XSDKControl: Identifiable, @unchecked Sendable {
         prop("flicker", "FLICKERLESS", cap: 0x2063, set: 0x2064, get: 0x2065, group: .camera, label: XSDKValues.onOffLabel),
         prop("pixelshift", "PIXEL SHIFT INTERVAL", cap: 0x407A, set: 0x407B, get: 0x407C, group: .camera, label: XSDKValues.pixelShiftLabel),
         prop("interlock", "AE/AF INTERLOCK", cap: 0x2241, set: 0x2265, get: 0x2266, group: .camera, label: XSDKValues.onOffLabel),
+        prop("functionlock", "BODY LOCK", cap: 0x4077, set: 0x4039, get: 0x4040, group: .camera, label: XSDKValues.functionLockLabel),
+        prop2("viewmode", "VIEW MODE", cap: 0x4236, set: 0x4219, get: 0x4220, group: .camera, first: { _ in 1 }, label: XSDKValues.viewModeLabel),
+        prop("scaleunit", "DISTANCE UNIT", cap: 0x4235, set: 0x4215, get: 0x4216, group: .camera) { $0 == 2 ? "Feet" : $0 == 1 ? "Metres" : "\($0)" },
+        XSDKControl(id: "autopowercustom", title: "AUTO POWER OFF 2 MIN SLOT", group: .camera, cap: { $0.customAutoPowerOffOptions() },
+                    read: { try $0.getProp(0x4230) }, write: { try $0.setProp(0x4229, $1) }, label: XSDKValues.customAutoPowerOffLabel),
+        prop("dateformat", "DATE FORMAT", cap: 0x4016, set: 0x4003, get: 0x4004, group: .camera, label: XSDKValues.dateFormatLabel),
+        prop("worldclock", "WORLD CLOCK", cap: 0x4011, set: 0x4005, get: 0x4006, group: .camera) { [1: "Home", 2: "Local"][$0] ?? "\($0)" },
+        prop("summertime", "DAYLIGHT SAVING", cap: 0x4013, set: 0x4014, get: 0x4015, group: .camera) { [1: "On", 2: "Off"][$0] ?? "\($0)" },
+        XSDKControl(id: "timediff", title: "TIME DIFFERENCE", group: .camera, cap: { $0.timeDifferenceOptions() },
+                    read: { try $0.timeDifference() }, write: { try $0.setTimeDifference($1) }, label: XSDKValues.timeDifferenceLabel),
+        XSDKControl(id: "zone1h", title: "ZONE CUSTOM 1 H", group: .focus,
+                    cap: { cam in cam.zoneCustomLimits()[1].map { Array($0.h) } ?? [] },
+                    read: { try $0.zoneCustom(1).h },
+                    write: { cam, x in let z = try cam.zoneCustom(1); try cam.setZoneCustom(1, h: x, v: z.v) },
+                    label: { "\($0)" }),
+        XSDKControl(id: "zone1v", title: "ZONE CUSTOM 1 V", group: .focus,
+                    cap: { cam in cam.zoneCustomLimits()[1].map { Array($0.v) } ?? [] },
+                    read: { try $0.zoneCustom(1).v },
+                    write: { cam, x in let z = try cam.zoneCustom(1); try cam.setZoneCustom(1, h: z.h, v: x) },
+                    label: { "\($0)" }),
+        XSDKControl(id: "zone2h", title: "ZONE CUSTOM 2 H", group: .focus,
+                    cap: { cam in cam.zoneCustomLimits()[2].map { Array($0.h) } ?? [] },
+                    read: { try $0.zoneCustom(2).h },
+                    write: { cam, x in let z = try cam.zoneCustom(2); try cam.setZoneCustom(2, h: x, v: z.v) },
+                    label: { "\($0)" }),
+        XSDKControl(id: "zone2v", title: "ZONE CUSTOM 2 V", group: .focus,
+                    cap: { cam in cam.zoneCustomLimits()[2].map { Array($0.v) } ?? [] },
+                    read: { try $0.zoneCustom(2).v },
+                    write: { cam, x in let z = try cam.zoneCustom(2); try cam.setZoneCustom(2, h: z.h, v: x) },
+                    label: { "\($0)" }),
+        XSDKControl(id: "zone3h", title: "ZONE CUSTOM 3 H", group: .focus,
+                    cap: { cam in cam.zoneCustomLimits()[3].map { Array($0.h) } ?? [] },
+                    read: { try $0.zoneCustom(3).h },
+                    write: { cam, x in let z = try cam.zoneCustom(3); try cam.setZoneCustom(3, h: x, v: z.v) },
+                    label: { "\($0)" }),
+        XSDKControl(id: "zone3v", title: "ZONE CUSTOM 3 V", group: .focus,
+                    cap: { cam in cam.zoneCustomLimits()[3].map { Array($0.v) } ?? [] },
+                    read: { try $0.zoneCustom(3).v },
+                    write: { cam, x in let z = try cam.zoneCustom(3); try cam.setZoneCustom(3, h: z.h, v: x) },
+                    label: { "\($0)" }),
         prop("apertureunit", "APERTURE UNIT", cap: 0x4271, set: 0x4272, get: 0x4273, group: .camera, label: XSDKValues.apertureUnitLabel),
         XSDKControl(id: "metering", title: "METERING", group: .shooting, cap: { try $0.capMetering() }, read: { try $0.metering() },
                     write: { try $0.setMetering($1) }, label: XSDKValues.meteringLabel),
