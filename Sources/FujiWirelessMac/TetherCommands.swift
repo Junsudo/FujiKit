@@ -62,7 +62,6 @@ struct TetherCommands: Commands {
             Divider()
             Button("Client View") { TetherClientWindow.toggle(tether) }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
-            Button("Phone Remote…") { TetherRemotePanel.show(tether) }
         }
         CommandGroup(replacing: .help) {
             Button("Keyboard Shortcuts") { TetherShortcuts.show() }

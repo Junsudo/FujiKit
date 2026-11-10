@@ -1,0 +1,8 @@
+# fuji-cli. Run once per dial position; camera priority so the dial counts.
+priority 1
+wait 500
+frame
+cropframe
+transparent
+get imagesize
+get quality

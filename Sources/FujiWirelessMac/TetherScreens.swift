@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage.CIFilterBuiltins
 import FujiPTP
 import FujiXSDK
 import SwiftUI
@@ -2000,7 +2001,7 @@ struct TetherInspector: View {
                     HStack {
                         Text("Clock").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
                         Spacer()
-                        Button("Set from Mac") { tether.setClock() }
+                        Button("Set from Mac") { tether.syncCameraClock() }
                             .buttonStyle(.plain)
                             .font(.system(size: 12, weight: .medium)).foregroundStyle(TetherTheme.accent)
                     }
@@ -2339,41 +2340,17 @@ enum TetherRender {
         window.orderOut(nil)
     }
 
-    /// The remote answers over HTTP, a QR card is read, the client view opens.
+    /// A QR card is read back, the client view opens.
     private static func extras(_ session: TetherSession, shot: String) {
-        if let qr = TetherRemote.qr("SKU-4421-B"), let read = TetherCodes.read(qr) {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data("SKU-4421-B".utf8)
+        if let out = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)),
+           let cg = CIContext().createCGImage(out, from: out.extent),
+           let read = TetherCodes.read(NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))) {
             print("QR read back:", read)
         } else {
             print("QR read back: nothing")
         }
-        var address: String?
-        session.startRemote { address = $0 }
-        let end = Date().addingTimeInterval(3)
-        while address == nil, Date() < end { pump(0.1) }
-        pump(0.6)
-        if let address, let base = URL(string: address) {
-            func get(_ path: String, from root: URL? = nil) -> Data? {
-                var result: Data?
-                let done = DispatchSemaphore(value: 0)
-                let url = path.isEmpty ? (root ?? base) : (root ?? base).appendingPathComponent(path)
-                URLSession.shared.dataTask(with: url) { d, r, e in
-                    if d == nil { print("  fetch", url.path, "error", e?.localizedDescription ?? "-", (r as? HTTPURLResponse)?.statusCode ?? -1) }
-                    result = d; done.signal()
-                }.resume()
-                let limit = Date().addingTimeInterval(3)
-                while done.wait(timeout: .now()) == .timedOut, Date() < limit { pump(0.05) }
-                return result
-            }
-            print("remote page bytes:", get("")?.count ?? -1, "live jpeg bytes:", get("live.jpg")?.count ?? -1,
-                  "status:", get("status").flatMap { String(data: $0, encoding: .utf8) } ?? "-")
-            var wrong = base
-            wrong.deleteLastPathComponent()
-            let refused = get("nope/live.jpg", from: wrong).flatMap { String(data: $0, encoding: .utf8) }
-            print("wrong key refused:", refused ?? "-", "address:", address)
-        } else {
-            print("remote did not start")
-        }
-        session.stopRemote()
         TetherClientWindow.toggle(session)
         pump(1.2)
         if let w = NSApplication.shared.windows.first(where: { $0.title == "Client View" && $0.isVisible }) {

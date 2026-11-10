@@ -1,4 +1,5 @@
 # fuji-cli xsdk-probe --usb --script Tools/drive/06-sdk-experiments.txt
+# GetChangedProperty is left out: on the GFX100RF it never returned.
 # Undocumented and newly wired calls. Puts back every setting it touches.
 # The busy line after "lock ae on" shows the GetErrorDetails bits: does liveview (0x100) come with AE lock (0x2)?
 priority 2
@@ -8,14 +9,6 @@ wait 1500
 frame
 transparent
 cropframe
-changed
-get iso
-set iso 640
-wait 300
-changed
-set iso 500
-wait 300
-changed
 get focus
 get focuslimiter
 set focus MF

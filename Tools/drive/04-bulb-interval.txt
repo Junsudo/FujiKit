@@ -1,6 +1,9 @@
-# Two bulb frames of 5 s, then one dark. Leaves M and BULB; puts S and 1/50 back.
+# Two bulb frames of 5 s, then one dark, in MF: with AF-S and focus priority a
+# failed AF keeps the shutter shut. The runner's restore puts focus mode back.
 wait 8
 state
+set focus MF
+wait 2
 bulbplan 2 5 1
 start
 wait 2

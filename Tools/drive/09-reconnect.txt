@@ -1,0 +1,7 @@
+# Pull the cable when the window shows, put it back after five seconds.
+wait 8
+state
+wait 45
+state
+snap 09-after.png
+quit

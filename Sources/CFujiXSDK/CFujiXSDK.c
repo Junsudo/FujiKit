@@ -292,7 +292,6 @@ long fx_zone_custom_set(void *h, long mode, long hh, long vv) {
 }
 // Clock.
 long fx_get_datetime(void *h, long o[6]) { return p_get(h, 0x4002L, 6L, &o[0], &o[1], &o[2], &o[3], &o[4], &o[5]); }
-long fx_set_datetime(void *h, long y, long mo, long d, long hh, long mi, long s) { return p_set(h, 0x4001L, 6L, y, mo, d, hh, mi, s); }
 long fx_get_time_diff(void *h, long *hh, long *mm) { return p_get(h, 0x4008L, 2L, hh, mm); }
 long fx_set_time_diff(void *h, long hh, long mm) { return p_set(h, 0x4007L, 2L, hh, mm); }
 // Custom AUTO POWER OFF ("2 MIN" slot): min and max.

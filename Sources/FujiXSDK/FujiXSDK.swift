@@ -194,6 +194,13 @@ public final class XSDKCamera: @unchecked Sendable {
         return i
     }
 
+    /// SetForceMode to shooting, for a body left in a menu or playback.
+    public func forceShoot() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle else { return -1 }
+        return fx_force_shoot(h)
+    }
+
     public func close() {
         lock.lock(); defer { lock.unlock() }
         if let h = handle { _ = fx_close(h) }
@@ -601,12 +608,40 @@ public final class XSDKCamera: @unchecked Sendable {
     // MARK: Movie
 
     /// XSDK_MODE: below 0x100 still, 0x100 and up movie.
+    /// The GFX100RF answers GetMode and SetMode with UNSUPPORTED: there movie
+    /// is a drive mode (MOVIE, 8), offered only in camera priority, and PC
+    /// priority is refused (COMBINATION) while it is set. Read from the drive
+    /// then, 0x101 for movie and 0x1 for still.
     public func mode() -> Int? {
         var v = 0
-        return (try? call("GetMode") { fx_get_mode($0, &v) }) != nil ? v : nil
+        if (try? call("GetMode") { fx_get_mode($0, &v) }) != nil { return v }
+        guard let d = try? drive() else { return nil }
+        return d == XSDKCamera.movieDrive ? 0x101 : 0x1
+    }
+    public static let movieDrive = 8
+    /// The still drive mode to go back to after movie.
+    private var stillDrive = 4
+    public func readMode() throws -> Int {
+        var v = 0
+        try call("GetMode") { fx_get_mode($0, &v) }
+        return v
     }
     public func modes() -> [Int] { (try? list("CapMode") { fx_cap_mode($0, $1, $2) }) ?? [] }
-    public func setMode(_ mode: Int) throws { try whenReady { try call("SetMode") { fx_set_mode($0, mode) } } }
+    public func setMode(_ mode: Int) throws {
+        try whenReady {
+            do { try call("SetMode") { fx_set_mode($0, mode) } }
+            catch let f as FujiXSDK.Failure where f.errCode == 0x1005 || f.errCode == 0x1013 {
+                if mode >= 0x100 {
+                    if let d = try? drive(), d != XSDKCamera.movieDrive { stillDrive = d }
+                    try setPriority(1)
+                    try setDrive(XSDKCamera.movieDrive)
+                } else {
+                    try setDrive(stillDrive)
+                    try setPriority(2)
+                }
+            }
+        }
+    }
 
     public enum Recording: Sendable { case unavailable, standby, recording, storing }
     public func recording() -> Recording? {
@@ -617,13 +652,27 @@ public final class XSDKCamera: @unchecked Sendable {
         if v & 0x2 != 0 { return .standby }
         return .unavailable
     }
-    public func startRecording() throws {
-        var opt = 0, af = 0
-        try call("ReleaseEx REC start") { fx_release_ex($0, 0x0004_0000, &opt, &af) }
+    /// Any ReleaseEx mode, for probing from the command line. Returns AF status.
+    public func releaseRaw(_ mode: Int) throws -> Int {
+        var opt = 0, af = 2
+        try call(String(format: "ReleaseEx 0x%X", mode)) { fx_release_ex($0, mode, &opt, &af) }
+        return af
     }
-    public func stopRecording() throws {
-        var opt = 0, af = 0
-        try call("ReleaseEx REC stop") { fx_release_ex($0, 0x4, &opt, &af) }
+    /// REC through ReleaseEx 0x40000 / 0x4. The GFX100RF in its MOVIE drive
+    /// mode lists neither and answers COMBINATION; there a full shutter press
+    /// (S1 and S2 on, then off) starts recording and the next one stops it,
+    /// as the button on the body does.
+    public func startRecording() throws { try recordPress(start: true) }
+    public func stopRecording() throws { try recordPress(start: false) }
+    private func recordPress(start: Bool) throws {
+        var opt = 0, af = 2
+        do {
+            try call(start ? "ReleaseEx REC start" : "ReleaseEx REC stop") { fx_release_ex($0, start ? 0x0004_0000 : 0x4, &opt, &af) }
+        } catch let f as FujiXSDK.Failure where f.errCode == 0x2003 || f.errCode == 0x1005 {
+            try call("ReleaseEx S1 S2 on") { fx_release_ex($0, 0x0001_0000 | 0x0002_0000, &opt, &af) }
+            usleep(300_000)
+            try call("ReleaseEx S2 S1 off") { fx_release_ex($0, 0x3, &opt, &af) }
+        }
     }
     /// GetMovieRecordingTime 0x3639 or GetMovieRemainingTime 0x363A, in seconds.
     public func movieTime(_ code: Int) -> Int? {
@@ -776,9 +825,19 @@ public final class XSDKCamera: @unchecked Sendable {
     }
 
     /// Shutter held down until `endBulb`; the exposure runs on the Mac's clock.
+    /// Opens the shutter on Bulb. With AF and focus priority, an AF that does
+    /// not lock leaves it shut (seen on the GFX100RF): S1 is let go again and
+    /// this throws, rather than wait for a frame that will not come.
     public func beginBulb() throws {
-        var opt = 0, af = 0
+        var opt = 0, af = 2    // XSDK_RELEASE_AF_UNCHECK unless the SDK says otherwise
         try call("ReleaseEx bulb") { fx_release_ex($0, 0x0001_0000 | 0x0002_0000, &opt, &af) }
+        if af == 0 {
+            try? endBulb()
+            throw BulbRefused()
+        }
+    }
+    public struct BulbRefused: LocalizedError {
+        public var errorDescription: String? { "AF did not lock, so the shutter did not open. Use MF for bulb frames" }
     }
 
     public func endBulb() throws {
@@ -877,9 +936,6 @@ public final class XSDKCamera: @unchecked Sendable {
         var o = [Int](repeating: 0, count: 6)
         try call("GetDateTime") { h in o.withUnsafeMutableBufferPointer { fx_get_datetime(h, $0.baseAddress) } }
         return DateComponents(year: o[0], month: o[1], day: o[2], hour: o[3], minute: o[4], second: o[5])
-    }
-    public func setClock(_ c: DateComponents) throws {
-        try call("SetDateTime") { fx_set_datetime($0, c.year ?? 2026, c.month ?? 1, c.day ?? 1, c.hour ?? 0, c.minute ?? 0, c.second ?? 0) }
     }
     /// TIME DIFFERENCE in minutes, as hour * 60 plus the minutes on the hour's side.
     public func timeDifference() throws -> Int {

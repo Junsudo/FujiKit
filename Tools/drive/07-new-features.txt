@@ -1,0 +1,46 @@
+# Hold-to-drive focus, AF range ends, clock, grid on the camera, the busy reason.
+# Puts back focus mode and the limiter; the grid stays on the camera's screen
+# until FRAMING GUIDELINE is changed there (the runner's restore does not reach it).
+wait 8
+state
+banner
+set focus MF
+wait 2
+state
+hold near slow 1.5
+wait 1
+state
+hold far fast 1.5
+wait 1
+state
+limitend near
+wait 2
+banner
+hold far fast 1
+wait 1
+limitend far
+wait 2
+banner
+show focuslimiter
+set focuslimiter Off
+wait 2
+show focuslimiter
+clocksync
+wait 3
+banner
+gridcam
+wait 3
+banner
+snap 07-grid.png
+lock ae
+wait 2
+set ae P
+wait 3
+banner
+lock ae
+wait 2
+state
+set focus AF-C
+wait 2
+state
+quit

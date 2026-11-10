@@ -243,7 +243,6 @@ final class TetherSession: ObservableObject {
     /// The loupe's sharpness for subjects without stars: higher is sharper.
     @Published private(set) var sharpness: Double?
     @Published private(set) var sharpHistory: [Double] = []
-    let remote = TetherRemote()
     @Published var cropMask: TetherCropMask {
         didSet { UserDefaults.standard.set(cropMask.rawValue, forKey: "tether.crop") }
     }
@@ -635,7 +634,6 @@ final class TetherSession: ObservableObject {
         Task.detached {
             Self.reportControls(cam)
             if media != record { try? cam.setMediaRecord(record) }
-            try? cam.whenReady { try cam.setClock(to: Date()) }
             if !artist.isEmpty { try? cam.whenReady { try cam.setArtist(artist) } }
             if !copyright.isEmpty { try? cam.whenReady { try cam.setCopyright(copyright) } }
             if prefix.count == 4 { try? cam.whenReady { try cam.setFilenamePrefix(prefix) } }
@@ -703,7 +701,6 @@ final class TetherSession: ObservableObject {
 
     func disconnect() {
         metricsTask?.cancel()
-        remote.stop()
         userStopped = true
         stopSequence()
         stayAwake(false)
@@ -784,13 +781,21 @@ final class TetherSession: ObservableObject {
 
     /// The camera's own value is kept on disk, and only the first time: after
     /// a crash the camera already reads Off, and that must not become "original".
+    /// Over USB the camera stays awake for good: once asleep it leaves the bus
+    /// and nothing on the Mac can wake it, so AUTO POWER OFF is left Off. Over
+    /// Wi-Fi the body's own setting comes back when the session ends.
     private nonisolated static func holdCameraAwake(_ cam: XSDKCamera) {
         guard let original = cam.holdAwake() else { return }
+        if TetherLink.current == .usb {
+            UserDefaults.standard.removeObject(forKey: "tether.autoPowerOriginal")
+            return
+        }
         let d = UserDefaults.standard
         if d.object(forKey: "tether.autoPowerOriginal") == nil { d.set(original, forKey: "tether.autoPowerOriginal") }
     }
 
     private nonisolated static func releaseCamera(_ cam: XSDKCamera) {
+        guard TetherLink.current != .usb else { return }
         let d = UserDefaults.standard
         guard let original = d.object(forKey: "tether.autoPowerOriginal") as? Int else { return }
         // Only forgotten once the camera has it; otherwise the next session retries.
@@ -1433,7 +1438,6 @@ final class TetherSession: ObservableObject {
         if let zoom = XSDKControl.all.first(where: { $0.id == "livezoom" }) { step(zoom, by: delta) }
     }
 
-    func setClock() { apply("Camera clock set") { try $0.setClock(to: Date()) } }
     func applyArtist() { let text = artist; apply("Artist saved") { try $0.setArtist(text) } }
     func applyComment() { let text = comment; apply("Comment saved") { try $0.setComment(text) } }
     func applyCopyright() { let text = copyright; apply("Copyright saved") { try $0.setCopyright(text) } }
@@ -1531,27 +1535,46 @@ final class TetherSession: ObservableObject {
     /// With the shutter on Bulb, holds it open for `bulbSeconds`.
     func startBulb() {
         guard let cam = camera, !isShooting, !isBlocked, run == nil else { return }
+        // Bulb needs M and BULB: the app sets them, as a bulb sequence does.
         guard controls["shutter"]?.value == -1 else {
-            show("Set the shutter to BULB first", .warn)
+            Task {
+                let ready = await Task.detached { () -> Bool in
+                    (try? cam.whenReady { try cam.setAEMode(1) }) != nil && (try? cam.whenReady { try cam.setShutter(-1) }) != nil
+                }.value
+                if ready {
+                    self.controls["ae"]?.value = 1
+                    self.controls["shutter"]?.value = -1
+                    self.lastWrite = Date()
+                    self.startBulb()
+                } else {
+                    self.show("Bulb needs M and BULB, and the camera refused them", .error)
+                }
+            }
             return
         }
         let seconds = bulbSeconds
         shared.addRelease()
         bulbEnds = Date().addingTimeInterval(Double(seconds))
+        let focusBefore = isManualFocus ? nil : controls["focus"]?.value
+        if focusBefore != nil { controls["focus"]?.value = 1 }
         Task.detached { [weak self] in
+            // MF for the exposure, as a bulb sequence does; the mode comes back after.
+            if focusBefore != nil { try? cam.whenReady { try cam.setProp(0x2201, 1) }; usleep(300_000) }
             var failure = Self.attempt { try cam.beginBulb() }
             if failure == nil {
                 let end = Date().addingTimeInterval(Double(seconds))
                 while Date() < end, await self?.bulbEnds != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
                 failure = Self.attempt { try cam.endBulb() }
             }
-            await self?.bulbDone(failure)
+            if let focusBefore { try? cam.whenReady { try cam.setProp(0x2201, focusBefore) } }
+            await self?.bulbDone(failure, focus: focusBefore)
         }
     }
 
     func stopBulb() { bulbEnds = nil }
 
-    private func bulbDone(_ failure: String?) {
+    private func bulbDone(_ failure: String?, focus: Int? = nil) {
+        if let focus { controls["focus"]?.value = focus }
         bulbEnds = nil
         if let failure { show("Bulb: \(failure)", .error) }
     }
@@ -1600,8 +1623,22 @@ final class TetherSession: ObservableObject {
             show("Bracketing needs a timed shutter or exposure compensation", .warn)
             return
         }
+        // With AF and focus priority a failed AF keeps a bulb shutter shut
+        // (seen on the GFX100RF): bulb frames are taken in MF, the lens where
+        // it is, and the focus mode comes back at the end.
+        let focusBefore = plan.bulbSeconds > 0 && !isManualFocus ? controls["focus"]?.value : nil
         runTask = Task { [weak self] in
             guard let self else { return }
+            if focusBefore != nil {
+                self.controls["focus"]?.value = 1
+                await Task.detached { try? cam.whenReady { try cam.setProp(0x2201, 1) }; usleep(300_000) }.value
+            }
+            defer {
+                if let focusBefore {
+                    self.controls["focus"]?.value = focusBefore
+                    Task.detached { try? cam.whenReady { try cam.setProp(0x2201, focusBefore) } }
+                }
+            }
             var outcome = await self.runner(cam, base: base, bulb: plan.bulbSeconds).run(plan)
             // Darks: same exposure, lens covered, named so they cannot be mistaken.
             if case .finished = outcome, let darks = plan.darks, !Task.isCancelled {
@@ -1985,11 +2022,27 @@ final class TetherSession: ObservableObject {
         return near.scale
     }
 
+    /// Where the lens is now, read from the camera whatever the focus mode.
     func saveStarFocus() {
-        guard let p = focusPosition, isManualFocus else { show("Switch to manual focus first", .warn); return }
-        starFocus = p
-        UserDefaults.standard.set(p, forKey: "tether.starFocus")
-        show("Star focus saved", .ok)
+        guard let cam = camera else { return }
+        let mode = controls["focus"]?.value
+        Task {
+            // In AF the GFX100RF reads the position as 0: a moment in MF, which
+            // leaves the lens where it is, gives the real one.
+            let read = await Task.detached { () -> Int? in
+                if let p = try? cam.focusPosition(), p > 0 { return p }
+                guard let mode, mode != 1 else { return nil }
+                try? cam.whenReady { try cam.setProp(0x2201, 1) }
+                usleep(300_000)
+                let p = try? cam.focusPosition()
+                try? cam.whenReady { try cam.setProp(0x2201, mode) }
+                return p.flatMap { $0 > 0 ? $0 : nil }
+            }.value
+            guard let p = read else { self.show("The camera did not give its focus position", .warn); return }
+            self.starFocus = p
+            UserDefaults.standard.set(p, forKey: "tether.starFocus")
+            self.show("Star focus saved", .ok)
+        }
     }
 
     func goToStarFocus() {
@@ -2382,7 +2435,7 @@ final class TetherSession: ObservableObject {
         return f.string(from: Date())
     }
 
-    // MARK: Session metadata, overlays, codes, client view, remote
+    // MARK: Session metadata, overlays, codes, client view
 
     /// Keywords, caption and copyright beside every new picture, where
     /// Lightroom and Capture One pick them up on import.
@@ -2427,23 +2480,57 @@ final class TetherSession: ObservableObject {
     // MARK: Lens drive, limiter, camera screen
 
     /// Held arrows: the lens keeps moving until let go.
+    /// SetFocusOperation answers UNSUPPORTED on the GFX100RF over USB; then a
+    /// held arrow repeats the single steps instead, until it is let go.
+    private var focusDriveByOperation = true
+    private var focusHold: Task<Void, Never>?
+    private var focusHeld = false
+
     func startFocusDrive(nearer: Bool, fast: Bool) {
         guard let cam = camera, !isBlocked else { return }
+        focusHold?.cancel()
+        focusHeld = true
+        let steps = (fast ? 6 : 1) * (nearer ? 1 : -1)
+        let repeatSteps = { [weak self] in
+            guard let self, self.focusHeld else { return }
+            self.focusHold = Task { [weak self] in
+                while !Task.isCancelled, self?.focusHeld == true {
+                    self?.nudgeFocus(steps: steps)
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                }
+            }
+        }
+        guard focusDriveByOperation else { repeatSteps(); return }
         let manual = isManualFocus
         if !manual { controls["focus"]?.value = 1 }
-        Task.detached { [weak self] in
-            if !manual {
-                try? cam.setProp(0x2201, 1)
-                try? await Task.sleep(nanoseconds: 300_000_000)
-            }
-            if let failure = Self.attempt({ try cam.startFocusDrive(nearer: nearer, speed: fast ? 6 : 2) }) {
-                await self?.show("Focus: \(failure)", .warn)
+        Task { [weak self] in
+            let unsupported = await Task.detached { () -> Bool? in
+                if !manual {
+                    try? cam.setProp(0x2201, 1)
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                }
+                do { try cam.startFocusDrive(nearer: nearer, speed: fast ? 6 : 2); return nil }
+                catch let f as FujiXSDK.Failure where f.errCode == 0x1005 || f.errCode == 0x1013 { return true }
+                catch { return false }
+            }.value
+            guard let self else { return }
+            if unsupported == true {
+                self.focusDriveByOperation = false
+                repeatSteps()
+            } else if unsupported == false {
+                self.show("Focus: the camera refused to drive the lens", .warn)
             }
         }
     }
 
     func stopFocusDrive() {
         guard let cam = camera else { return }
+        focusHeld = false
+        if let hold = focusHold {
+            hold.cancel()
+            focusHold = nil
+            return
+        }
         Task.detached { [weak self] in
             try? cam.stopFocusDrive()
             if let scale = cam.focusScale() { await self?.setFocusScale(scale) }
@@ -2470,8 +2557,8 @@ final class TetherSession: ObservableObject {
         show("AF range \(nearEnd ? "near" : "far") end set here", .ok)
     }
 
-    /// Set on connect when the camera keeps HOME time and has drifted two
-    /// seconds or more; from the menu, always. In LOCAL the camera adds its
+    /// Set on connect when the camera keeps HOME time and is a minute or more
+    /// out; from the menu, always. In LOCAL the camera adds its
     /// TIME DIFFERENCE, and which clock SetDateTime moves then is not documented.
     func syncCameraClock() {
         guard let cam = camera, !isBlocked else { return }
@@ -2484,18 +2571,19 @@ final class TetherSession: ObservableObject {
     nonisolated static func syncClock(_ cam: XSDKCamera, always: Bool) -> String? {
         let world = (try? cam.getProp(0x4006)) ?? 1
         let calendar = Calendar.current
-        let drift = (try? cam.clock()).flatMap { calendar.date(from: $0) }.map { $0.timeIntervalSinceNow }
+        // The GFX100RF reads its seconds back as 0, so only whole minutes count.
+        let drift = (try? cam.clock()).flatMap { calendar.date(from: $0) }
+            .map { $0.timeIntervalSince(calendar.dateInterval(of: .minute, for: Date())?.start ?? Date()) }
         if !always {
-            guard world == 1, let drift, abs(drift) >= 2 else { return nil }
+            guard world == 1, let drift, abs(drift) >= 60 else { return nil }
         }
         do {
             try cam.whenReady {
-                let now = Date().addingTimeInterval(0.5)
-                try cam.setClock(calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: now))
+                try cam.setClock(to: Date().addingTimeInterval(0.5))
             }
         } catch { return "Camera clock: \(error.localizedDescription)" }
-        guard let drift else { return "Camera clock set to this Mac" }
-        return String(format: "Camera clock was %+.0f s off: set to this Mac", drift) + (world == 2 ? " (camera on LOCAL time)" : "")
+        guard let drift, abs(drift) >= 60 else { return "Camera clock set to this Mac" }
+        return String(format: "Camera clock was %+.0f min off: set to this Mac", (drift / 60).rounded()) + (world == 2 ? " (camera on LOCAL time)" : "")
     }
 
     func applyCameraName() {
@@ -2552,7 +2640,7 @@ final class TetherSession: ObservableObject {
         if let mode { cameraMode = mode }
         shared.optionsStale = true
         if failure != nil || isMovie != movie {
-            show("The camera did not switch: use its \(movie ? "MOVIE" : "STILL") switch", .warn)
+            show("The camera did not switch to \(movie ? "movie" : "stills")\(failure.map { ": \($0)" } ?? "")", .warn)
         }
     }
 

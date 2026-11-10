@@ -349,7 +349,7 @@ func runScript(_ cam: XSDKCamera, path: String) {
             } catch { usleep(50_000) }
         }
     }.start()
-    func control(_ id: String) -> XSDKControl? { XSDKControl.all.first { $0.id == id } }
+    func control(_ id: String) -> XSDKControl? { (XSDKControl.all + XSDKControl.movieAll).first { $0.id == id } }
     var kept: [String: Int] = [:]
     for line in ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "").split(separator: "\n") {
         let w = line.split(separator: " ", maxSplits: 2).map(String.init)
@@ -371,9 +371,9 @@ func runScript(_ cam: XSDKCamera, path: String) {
                 say("\(w[1]) -> \(c.label(try c.read(cam)))")
             case "keep":
                 for id in w.dropFirst().joined(separator: " ").split(separator: " ").map(String.init) {
-                    let c = control(id)!
-                    kept[id] = try c.read(cam)
-                    say("kept \(id) = \(c.label(kept[id]!))")
+                    guard let c = control(id) else { say("no control \(id)"); continue }
+                    do { kept[id] = try c.read(cam); say("kept \(id) = \(c.label(kept[id]!))") }
+                    catch { say("keep \(id): \(error)") }
                 }
             case "putback":
                 let ids = w.count > 1 ? w.dropFirst().joined(separator: " ").split(separator: " ").map(String.init) : Array(kept.keys)
@@ -386,6 +386,61 @@ func runScript(_ cam: XSDKCamera, path: String) {
                 let lock: XSDKCamera.Lock = w[1] == "ae" ? .exposure : w[1] == "af" ? .focus : .whiteBalance
                 try cam.whenReady { try cam.setLock(lock, on: w[2] == "on") }
                 say("lock \(w[1]) \(w[2]): \(String(describing: cam.locks()))")
+            case "forceshoot":
+                // SetForceMode: out of a menu or playback, back to shooting.
+                say("force shoot \(cam.forceShoot())")
+            case "modeinfo":
+                do { say("GetMode \(String(try cam.readMode(), radix: 16))") } catch { say("GetMode: \(error)") }
+                say("CapMode \(cam.modes().map { String($0, radix: 16) })")
+            case "releasemodes": say("release modes \(cam.releaseModes().map { String($0, radix: 16) })")
+            case "rel":
+                let mode = Int(w[1].replacingOccurrences(of: "0x", with: ""), radix: 16) ?? 0
+                do { say("rel \(w[1]) af \(try cam.releaseRaw(mode))") } catch { say("rel \(w[1]): \(error)") }
+            case "recstatus": say("recording \(String(describing: cam.recording()))")
+            case "dumpall":
+                // Every control of a table: value and options, or the error.
+                let table = w.count > 1 && w[1] == "movie" ? XSDKControl.movieAll : XSDKControl.all
+                var ok = 0
+                for c in table {
+                    do {
+                        let v = try c.read(cam)
+                        let o = (try? c.cap(cam)) ?? []
+                        ok += 1
+                        say("  \(c.id) = \(c.label(v)) (\(v)) options \(o.count)\(o.count > 0 && o.count <= 8 ? " " + o.map(c.label).joined(separator: "|") : "")")
+                    } catch { say("  \(c.id): \(error)") }
+                }
+                say("dump: \(ok) of \(table.count) read")
+            case "still":
+                // Back to stills if a movie step left the camera in movie mode.
+                if let m = cam.mode(), m >= 0x100 { try cam.setMode(0x1); usleep(1_500_000) }
+                say("mode \(cam.mode().map { String($0, radix: 16) } ?? "?")")
+            case "snapshot":
+                // Every still setting the camera will read, saved in table order.
+                var saved: [[String: Any]] = []
+                for c in XSDKControl.all where !c.movie && c.id != "livezoom" {
+                    if let v = try? c.read(cam) { saved.append(["id": c.id, "value": v, "label": c.label(v)]) }
+                }
+                let data = try JSONSerialization.data(withJSONObject: saved, options: [.prettyPrinted])
+                try data.write(to: URL(fileURLWithPath: w[1]))
+                say("snapshot \(saved.count) settings -> \(w[1])")
+            case "restore":
+                // Writes back only what differs, exposure mode first (table order).
+                let data = try Data(contentsOf: URL(fileURLWithPath: w[1]))
+                let saved = (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
+                var fixed = 0, failed: [String] = []
+                for _ in 0..<2 {
+                    for item in saved {
+                        guard let id = item["id"] as? String, let v = item["value"] as? Int, let c = control(id),
+                              let now = try? c.read(cam), now != v else { continue }
+                        do { try cam.whenReady { try c.write(cam, v) }; fixed += 1; say("restored \(id) \(c.label(now)) -> \(c.label(v))") }
+                        catch { failed.append(id) }
+                    }
+                }
+                let still = saved.filter { item in
+                    guard let id = item["id"] as? String, let v = item["value"] as? Int, let c = control(id) else { return false }
+                    return (try? c.read(cam)).map { $0 != v } ?? false
+                }.compactMap { $0["id"] as? String }
+                say("restore: \(fixed) written, still different: \(still.isEmpty ? "none" : still.joined(separator: ", "))")
             case "clock":
                 let c = try cam.clock()
                 say("camera clock \(c.year!)-\(c.month!)-\(c.day!) \(c.hour!):\(c.minute!):\(c.second!), Mac \(Date())")

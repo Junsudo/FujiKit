@@ -150,12 +150,12 @@ public enum XSDKValues {
 
     /// XSDK_GetErrorDetails, XSDK_ERROR_DETAIL_* in XAPI.H (S1 is the half
     /// press). Each is its own bit; the manual says only "the function currently
-    /// running", so whether two ever come together is not known. The raw code
-    /// goes on the end so a camera can settle it.
+    /// running". The GFX100RF sets 0x80 (RECORDING in the header) for stills
+    /// liveview and never 0x100: 0x80 alone with liveview on, 0x82 with AE-L too.
     public static func busyReason(_ bits: Int) -> String {
         let names: [(Int, String)] = [(0x1, "half-pressed"), (0x2, "AE lock is on"), (0x4, "AF lock is on"), (0x8, "instant AF is running"),
                                       (0x10, "AF-ON is running"), (0x20, "a picture is being taken"), (0x40, "the self-timer is counting"),
-                                      (0x80, "a movie is recording"), (0x100, "liveview is running"), (0x200, "pictures are still in its memory")]
+                                      (0x80, "liveview or recording is running"), (0x100, "liveview is running"), (0x200, "pictures are still in its memory")]
         let found = names.filter { bits & $0.0 != 0 }.map(\.1)
         return (found.isEmpty ? "another operation" : found.joined(separator: ", ")) + String(format: " (0x%X)", bits)
     }

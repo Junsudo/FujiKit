@@ -507,6 +507,16 @@ enum TetherDrive {
                     }
                     if let up = event(.leftMouseUp) { NSApplication.shared.postEvent(up, atStart: false) }
                     if let down = event(.leftMouseDown) { NSApplication.shared.sendEvent(down) }
+                case "hold":
+                    // hold near|far fast|slow seconds: the long press on the focus arrows.
+                    let rest = (w.count > 2 ? w[2] : "").split(separator: " ")
+                    tether.startFocusDrive(nearer: w[1] == "near", fast: rest.first == "fast")
+                    await wait(rest.count > 1 ? Double(rest[1]) ?? 1 : 1)
+                    tether.stopFocusDrive()
+                case "limitend": tether.setLimiterEnd(nearEnd: w[1] == "near")
+                case "clocksync": tether.syncCameraClock()
+                case "gridcam": tether.sendGridToCamera()
+                case "banner": say("banner \(tether.banner?.text ?? "-")")
                 case "quit":
                     say("quit")
                     NSApplication.shared.terminate(nil)

@@ -189,7 +189,6 @@ long fx_zone_custom_cap(void *handle, long *num, long *out);
 long fx_zone_custom_get(void *handle, long mode, long hv[2]);
 long fx_zone_custom_set(void *handle, long mode, long h, long v);
 long fx_get_datetime(void *handle, long out[6]);
-long fx_set_datetime(void *handle, long year, long month, long day, long hour, long minute, long second);
 long fx_get_time_diff(void *handle, long *hour, long *minute);
 long fx_set_time_diff(void *handle, long hour, long minute);
 long fx_custom_apo_range(void *handle, long *lo, long *hi);

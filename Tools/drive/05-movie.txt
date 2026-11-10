@@ -1,17 +1,12 @@
-# Movie mode by SDK, a 5 s recording, back to still.
-wait 8
-state
-movie on
-wait 4
-state
-snap 05-movie.png
-rec
-wait 5
-state
-rec
-wait 4
-state
-movie off
-wait 4
-state
-quit
+# fuji-cli. Movie is DRIVE MODE 8 on the GFX100RF, set in camera priority.
+# Reads what movie offers, then puts the drive back to Single.
+priority 1
+set drive 8
+wait 2500
+get drive
+releasemodes
+recstatus
+movie-extras
+set drive 4
+wait 2000
+get drive
