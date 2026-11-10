@@ -7,8 +7,8 @@ ImageCaptureCore, and Fuji's own protocol over Wi-Fi.
 
 | File | Holds |
 |---|---|
-| `FujiWirelessMac/TetherView` | The tether session: connecting, the pump thread, settings, shooting |
-| `FujiWirelessMac/TetherScreens`, `TetherSetupCard`, `TetherCommands` | The window and menus |
+| `FujiWirelessMac/TetherView` | The tether session's stored state; its methods are extensions by section in `TetherConnect`, `TetherPump`, `TetherFocus`, `TetherShooting`, `TetherLibrary` |
+| `FujiWirelessMac/TetherScreens`, `TetherShootingScreen`, `TetherPreviewScreen`, `TetherReviewScreen`, `TetherInspectorScreen`, `TetherSetupCard`, `TetherCommands` | The window and menus; `TetherRender` draws them to PNGs without a camera |
 | `FujiWirelessMac/TetherHotspot` | The Mac's own access point: CoreWLAN host AP mode, a root helper for the gateway address and the system `bootpd` |
 | `FujiXSDK`, `CFujiXSDK` | The FUJIFILM SDK bridge. Its variadic calls must go through C on Apple arm64 |
 | `FujiWirelessMac/TetherTools` | `TetherLink`, keys and the focus wheel, crops, sequence and preset panels, reading image files |
