@@ -185,3 +185,34 @@ public struct FujiPreset: Equatable, Codable, Identifiable, Sendable {
         }
     }
 }
+
+/// Room for a run before it starts: frames times the size of the last shot
+/// against the Mac's free space (keeping a 2 GB margin, where the app already
+/// moves to the card), and against the shots the card says it has left.
+public enum FujiSequenceRoom {
+    public enum Short: Equatable, Sendable {
+        /// The Mac takes this many frames of the run.
+        case mac(fits: Int)
+        /// The card takes this many frames of the run.
+        case card(fits: Int)
+    }
+
+    public static let macMargin: Int64 = 2_000_000_000
+
+    public static func check(frames: Int, bytesPerFrame: Int64?, macFree: Int64?, cardShots: Int?,
+                             toMac: Bool, toCard: Bool) -> [Short] {
+        var out: [Short] = []
+        if toMac, let per = bytesPerFrame, per > 0, let free = macFree {
+            let fits = Int(max(0, free - macMargin) / per)
+            if fits < frames { out.append(.mac(fits: fits)) }
+        }
+        if toCard, let left = cardShots, left < frames { out.append(.card(fits: left)) }
+        return out
+    }
+
+    /// "132 shots" from the card readout; nil when it gave gigabytes instead.
+    public static func shots(in readout: String?) -> Int? {
+        guard let r = readout, r.hasSuffix(" shots") else { return nil }
+        return Int(r.dropLast(6))
+    }
+}
