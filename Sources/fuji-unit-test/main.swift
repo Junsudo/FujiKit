@@ -67,6 +67,8 @@ check("time diff back", XSDKValues.hourMinute(XSDKValues.minutesOffset(hour: -9,
 check("time diff +5:45", XSDKValues.timeDifferenceLabel(345), "+5:45")
 check("date format", XSDKValues.dateFormatLabel(3), "MM/DD/YY")
 check("dof scale", XSDKValues.dofScaleLabel(1), "Pixel basis")
+check("battery on USB power", XSDKValues.batteryPowerLabel(0xFF), "on USB power")
+check("battery plain level", XSDKValues.batteryPowerLabel(0x0B), nil)
 check("room: enough", FujiSequenceRoom.check(frames: 10, bytesPerFrame: 200_000_000, macFree: 50_000_000_000, cardShots: 132, toMac: true, toCard: true).isEmpty, true)
 check("room: Mac short", FujiSequenceRoom.check(frames: 100, bytesPerFrame: 200_000_000, macFree: 12_000_000_000, cardShots: nil, toMac: true, toCard: false), [.mac(fits: 50)])
 check("room: card short", FujiSequenceRoom.check(frames: 200, bytesPerFrame: nil, macFree: nil, cardShots: 132, toMac: false, toCard: true), [.card(fits: 132)])

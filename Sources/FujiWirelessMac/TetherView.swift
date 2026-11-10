@@ -358,6 +358,8 @@ final class TetherSession: ObservableObject {
         didSet { UserDefaults.standard.set(bulbSeconds, forKey: "tether.bulb") }
     }
     @Published var battery: Int?
+    /// "charging", "on USB power" and the like, beside the percentage.
+    @Published var batteryPower: String?
     @Published var cardSpace: String?
     @Published var buffered = 0
     @Published var saveTarget: TetherSaveTarget = .macAndCard

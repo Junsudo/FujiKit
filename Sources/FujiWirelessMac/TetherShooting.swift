@@ -522,7 +522,8 @@ extension TetherSession {
         let (h, v) = FujiAFGrid.cell(x: x, y: y, aspect: frameAspect, h: areaLimits?.h ?? -6...6, v: areaLimits?.v ?? -4...4)
         afBox = (h, v)
         Task.detached { [weak self] in
-            let failure = Self.attempt { try cam.whenReady { try cam.setFocusArea(h: h, v: v, size: 3) } }
+            let size = cam.focusAreaWithSize()?.size ?? 3
+            let failure = Self.attempt { try cam.whenReady { try cam.setFocusArea(h: h, v: v, size: size) } }
             await self?.areaDone(failure)
         }
     }

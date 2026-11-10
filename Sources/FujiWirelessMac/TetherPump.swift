@@ -12,6 +12,7 @@ extension TetherSession {
     struct Snapshot: Sendable {
         var items: [(id: String, value: Int?, options: [Int]?)] = []
         var battery: Int??
+        var batteryPower: String??
         var cardSpace: String??
         var focusRange: (infinity: Int, near: Int, step: Int)?
         var buffered: Int?
@@ -189,6 +190,7 @@ extension TetherSession {
         }
         if due.contains(.status) {
             s.battery = .some(cam.batteryPercent())
+            s.batteryPower = .some(cam.batteryLevel().flatMap(XSDKValues.batteryPowerLabel))
             s.cardSpace = .some(cam.cardSpace())
             s.shutterCount = cam.shutterCount()
             s.mediaStatus = cam.mediaStatus()
@@ -232,6 +234,7 @@ extension TetherSession {
             controls[item.id] = ControlState(value: value, options: item.options ?? controls[item.id]?.options ?? [])
         }
         if let b = s.battery { battery = b }
+        if let p = s.batteryPower { batteryPower = p }
         if let c = s.cardSpace { cardSpace = c }
         if let r = s.focusRange { focusRange = r }
         if let b = s.buffered { buffered = b }

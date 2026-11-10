@@ -362,6 +362,14 @@ public final class XSDKCamera: @unchecked Sendable {
     public func mediaRecord() throws -> Int { try get("GetMediaRecord") { fx_get_media_record($0, $1) } }
 
     /// Body battery as 0-100, nil when the camera reports something else.
+    /// The body battery's level code (SDK manual p. 483, SDK_POWERCAPACITY_*):
+    /// 0xFF on DC power, 0x0D charging, 0x0E charged, 0x0F charging error.
+    public func batteryLevel() -> Int? {
+        var out = [Int](repeating: -1, count: 8)
+        guard (try? call("CheckBatteryInfo") { h in out.withUnsafeMutableBufferPointer { fx_get_battery(h, $0.baseAddress) } }) != nil else { return nil }
+        return out[0] >= 0 ? out[0] : nil
+    }
+
     public func batteryPercent() -> Int? {
         var out = [Int](repeating: -1, count: 8)
         guard (try? call("CheckBatteryInfo") { h in out.withUnsafeMutableBufferPointer { fx_get_battery(h, $0.baseAddress) } }) != nil else { return nil }
@@ -453,10 +461,14 @@ public final class XSDKCamera: @unchecked Sendable {
     public func setFocusPosition(_ v: Int) throws { try setProp(0x2207, v) }
 
     /// The AF frame as SetFocusArea takes it: -3..3 each way.
-    public func focusArea() -> (h: Int, v: Int)? {
+    public func focusArea() -> (h: Int, v: Int)? { focusAreaWithSize().map { ($0.h, $0.v) } }
+    /// The size field means different things by AF mode (SDK manual pp. 241-245,
+    /// tables printed as images): single 1 to 6, zone 17 to 20 (3x3, 5x3, 5x5,
+    /// 7x7), wide 0, tracking 3. A move keeps whatever the camera has.
+    public func focusAreaWithSize() -> (h: Int, v: Int, size: Int)? {
         var out = [0, 0, 0]
         guard (try? call("GetFocusArea") { h in out.withUnsafeMutableBufferPointer { fx_get_focus_area(h, 1, $0.baseAddress) } }) != nil else { return nil }
-        return (out[0], out[1])
+        return (out[0], out[1], out[2])
     }
 
     public func shutterCount() -> Int? {
@@ -787,7 +799,11 @@ public final class XSDKCamera: @unchecked Sendable {
         for (i, v) in horizontal.prefix(4).enumerated() { info[i] = v }
         for (i, v) in vertical.prefix(4).enumerated() { info[5 + i] = v }
         info[10] = width; info[11] = width; info[12] = color; info[13] = alpha
+        // Direction 1 is the camera level (180 follows by itself), 2 the camera
+        // turned 90 (270 follows); SDK manual pp. 432-433. The app's grids are
+        // symmetric, so the same lines serve both.
         try whenReady { try call("SetFrameGuideGridInfo") { h in info.withUnsafeMutableBufferPointer { fx_frame_grid(h, 1, $0.baseAddress) } } }
+        try whenReady { try call("SetFrameGuideGridInfo 90") { h in info.withUnsafeMutableBufferPointer { fx_frame_grid(h, 2, $0.baseAddress) } } }
     }
 
     /// The see-through frame the body draws: x, y, width, height in 1024ths, and alpha.

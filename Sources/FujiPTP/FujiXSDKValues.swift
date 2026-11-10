@@ -139,6 +139,10 @@ public enum XSDKValues {
          6: "Card folder is full", 7: "Card is full", 9: "Card is not compatible"][v]
     }
 
+    /// What the battery is doing beyond its percentage; nil for a plain level.
+    public static func batteryPowerLabel(_ level: Int) -> String? {
+        [0xFF: "on USB power", 0x0D: "charging", 0x0E: "charged", 0x0F: "charging error"][level]
+    }
     public static func autoPowerOffLabel(_ v: Int) -> String {
         [1: "5 min", 2: "2 min", 3: "Off", 4: "1 min", 5: "30 s", 6: "15 s"][v] ?? "\(v)"
     }

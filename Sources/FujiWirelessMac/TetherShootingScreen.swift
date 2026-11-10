@@ -311,7 +311,10 @@ struct TetherTopBar: View {
                 Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(TetherTheme.text)
             }
             if let b = tether.battery {
-                status(batterySymbol, "\(b)%", tint: b <= 20 ? TetherTheme.accent : TetherTheme.text2)
+                let power = tether.batteryPower
+                status(power == "charging" ? "battery.100percent.bolt" : batterySymbol,
+                       power.map { "\(b)% \($0)" } ?? "\(b)%",
+                       tint: power == "charging error" || (b <= 20 && power == nil) ? TetherTheme.accent : TetherTheme.text2)
             }
             if let problem = tether.cardProblem {
                 status("sdcard", problem, tint: TetherTheme.accent)

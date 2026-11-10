@@ -57,7 +57,27 @@ struct TetherSetupCard: View {
                 step(2, "Turn on tethering", "CONNECTION MODE ▸ WIRELESS TETHER SHOOTING FIXED")
             }
 
+            lampLegend
             status
+        }
+    }
+
+    /// What the camera's indicator lamp says during wireless tethering
+    /// (SDK manual p. 33).
+    private var lampLegend: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("The camera's lamp").font(.system(size: 11, weight: .semibold)).foregroundStyle(TetherTheme.text3)
+            lamp(.red, "Blinking red: looking for the network")
+            lamp(.orange, "Blinking orange: on the network, waiting for this Mac")
+            lamp(.green, "Blinking green: ready to shoot")
+            lamp(.red, "Steady red underneath: pictures waiting to be sent")
+        }
+    }
+
+    private func lamp(_ color: Color, _ text: String) -> some View {
+        HStack(spacing: 8) {
+            Circle().fill(color.opacity(0.85)).frame(width: 7, height: 7)
+            Text(text).font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
         }
     }
 
