@@ -1126,6 +1126,10 @@ public struct XSDKControl: Identifiable, @unchecked Sendable {
         prop("interlock", "AE/AF INTERLOCK", cap: 0x2241, set: 0x2265, get: 0x2266, group: .camera, label: XSDKValues.onOffLabel),
         prop("functionlock", "BODY LOCK", cap: 0x4077, set: 0x4039, get: 0x4040, group: .camera, label: XSDKValues.functionLockLabel),
         prop2("viewmode", "VIEW MODE", cap: 0x4236, set: 0x4219, get: 0x4220, group: .camera, first: { _ in 1 }, label: XSDKValues.viewModeLabel),
+        // DEPTH-OF-FIELD SCALE (AF/MF SETTING): the basis of the near and far
+        // marks the camera reports, which the focus control draws. Codes in no
+        // header; SDK_SetDOFScale writes PTP 0xD028 as it is.
+        prop("dofscale", "DEPTH-OF-FIELD SCALE", cap: 0x2276, set: 0x2277, get: 0x2278, group: .focus, label: XSDKValues.dofScaleLabel),
         prop("scaleunit", "DISTANCE UNIT", cap: 0x4235, set: 0x4215, get: 0x4216, group: .camera) { $0 == 2 ? "Feet" : $0 == 1 ? "Metres" : "\($0)" },
         XSDKControl(id: "autopowercustom", title: "AUTO POWER OFF 2 MIN SLOT", group: .camera, cap: { $0.customAutoPowerOffOptions() },
                     read: { try $0.getProp(0x4230) }, write: { try $0.setProp(0x4229, $1) }, label: XSDKValues.customAutoPowerOffLabel),

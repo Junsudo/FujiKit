@@ -169,6 +169,10 @@ public enum XSDKValues {
         let s = v + 9
         return s % 60 == 0 ? "\(s / 60) min" : s > 60 ? "\(s / 60) min \(s % 60) s" : "\(s) s"
     }
+    /// DEPTH-OF-FIELD SCALE, in the order of the camera manual's options
+    /// (AF/MF SETTING): 1 pixel basis, 2 film format basis. The SDK writes the
+    /// number straight to PTP 0xD028 with no table between.
+    public static func dofScaleLabel(_ v: Int) -> String { [1: "Pixel basis", 2: "Film format basis"][v] ?? "\(v)" }
     public static func dateFormatLabel(_ v: Int) -> String { [1: "YY.MM.DD", 2: "DD.MM.YY", 3: "MM/DD/YY"][v] ?? "\(v)" }
     /// TIME DIFFERENCE as one number of minutes. The SDK gives an hour of
     /// -23 to +23 and minutes 0, 15, 30 or 45; the minutes take the hour's side.

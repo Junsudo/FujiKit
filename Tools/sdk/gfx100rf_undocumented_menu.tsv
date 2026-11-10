@@ -1,0 +1,22 @@
+codes	SDK name	GFX100RF owner's manual item (page)	options in the manual's order	note
+0x2069-0x206B	ShutterType	SHOOTING SETTING > SHUTTER TYPE (172)	MECHANICAL SHUTTER | ELECTRONIC SHUTTER | MECHANICAL + ELECTRONIC	electronic or mixed opens speeds past 1/4000
+0x206C-0x2071	CHfps / CLfps	continuous frame rates (spec, 362)	CH: 6.0, 4.0 mechanical, 3.0 electronic | CL: 2.0	PC priority offers DRIVE Single only (measured), so reachable only if the body takes them there
+0x2013-0x2015	ProgramShift	Mode P: program shift (82)	pairs of shutter and aperture for the same exposure	not with TTL flash, auto dynamic range, or in movie
+0x2011-0x2012	ISOAutoSetting	SHOOTING SETTING > ISO AUTO SETTING (173)	AUTO1, AUTO2, AUTO3, each: base sensitivity, maximum sensitivity, minimum shutter speed
+0x2248-0x224A	AFCCustom	AF/MF SETTING > AF-C CUSTOM SETTINGS (149)	SET 1 MULTI PURPOSE | SET 2 IGNORE OBSTACLES & CONTINUE TO TRACK SUBJECT | SET 3 FOR ACCELERATING/DECELERATING SUBJECT | SET 4 FOR SUDDENLY APPEARING SUBJECT | SET 5 FOR ERRATICALLY MOVING & ACCEL./DECEL. SUBJECT | SET 6 CUSTOM (TRACKING SENSITIVITY, SPEED TRACKING SENSITIVITY, ZONE AREA SWITCHING)
+0x2276-0x2278	DOFScale	AF/MF SETTING > DEPTH-OF-FIELD SCALE (162)	PIXEL BASIS | FILM FORMAT BASIS	writes PTP 0xD028 unchanged
+0x2147, 0x2198, 0x2199	CustomSetting, CustomName	IMAGE QUALITY SETTING > EDIT/SAVE CUSTOM SETTING, SELECT CUSTOM SETTING (142)	NOTHING SELECTED | CUSTOM 1 .. CUSTOM 7	the movie twins 0x219A-0x219C are in the SDK manual (4.2.17.114-116): select, save, initialise, copy; name up to 254 characters
+0x218B-0x218D	CustomSettingAutoUpdate	IMAGE QUALITY SETTING > AUTO UPDATE CUSTOM SETTING (147)	ENABLE | DISABLE
+0x2351-0x2354	CustomWBGain, CustomWBArea	WHITE BALANCE > CUSTOM 1-3 (measured white)	gain and the measuring area of a custom white balance
+0x2325-0x234F	Flash*	FLASH SETTING > FLASH FUNCTION SETTING (176), RED EYE REMOVAL, TTL-LOCK MODE, LED LIGHT SETTING, COMMANDER SETTING, CH SETTING	RED EYE REMOVAL: FLASH | OFF; TTL-LOCK: LOCK WITH LAST FLASH | LOCK WITH METERING FLASH; LED: CATCHLIGHT | AF ASSIST; COMMANDER: Gr A | Gr B | Gr C | OFF; CH: CH1 .. CH4	only with a flash on the shoe
+0x4074-0x4076	FoldernameSuffix, FoldernameList	SAVE DATA SETTING > SELECT FOLDER (326)	SELECT FOLDER | CREATE FOLDER (five characters)
+0x4264-0x4267	MicLineSetting	MIC/REMOTE RELEASE (208)	read on a camera
+0x4009-0x4017	Language	language selection (63)	never written by the app
+0x4274	GetCameraRotation	no menu: the body's orientation, as AUTOROTATE DISPLAYS uses it (301)	read on a camera
+0x4275	GetCameraStatus	no menu item found	read on a camera
+0x4276-0x4277	CameraOperationLock	no item by this name; FUNCTION LOCK (0x4039) is the documented lock	read on a camera
+0x423E-0x4240	C2PAFunction	not in the GFX100RF manual	expect the body to refuse
+0x2060-0x2062	SensitivityFineTune	not in the GFX100RF manual	expect the body to refuse
+0x2280-0x2282	AfZoomMode	not in the GFX100RF manual under this name; FOCUS CHECK (161) is the nearest	read on a camera
+0x3631	MovieFocusGuide	not in the GFX100RF manual	expect the body to refuse
+0x4231-0x4238	CustomStudioPowerSave	not in the GFX100RF manual	expect the body to refuse
