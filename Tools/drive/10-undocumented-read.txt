@@ -1,0 +1,6 @@
+# fuji-cli. Reads only: every G and C code of the model's table (Tools/sdk),
+# then every PTP property the camera answers for. Nothing is written.
+priority 2
+probeall
+ptpscan
+priority 1

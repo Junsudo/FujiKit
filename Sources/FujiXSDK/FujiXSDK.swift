@@ -652,6 +652,63 @@ public final class XSDKCamera: @unchecked Sendable {
         if v & 0x2 != 0 { return .standby }
         return .unavailable
     }
+    /// Reads any code of the model's API table, shaped by its parameter string
+    /// from `XSDK_APICode2APIInfo` (G or C, then l in, p out, s text, * block).
+    /// Reading only: S and A codes are refused here. `inputs` fill the l slots.
+    public func probe(code: Int, sig: String, inputs: [Int] = []) throws -> [String] {
+        guard let kind = sig.first, kind == "G" || kind == "C" else {
+            throw FujiXSDK.Failure(what: "probe: reading only", apiCode: code, errCode: 0)
+        }
+        let slots = Array(sig.dropFirst())
+        var buffers: [UnsafeMutableRawPointer] = []
+        defer { buffers.forEach { $0.deallocate() } }
+        var args: [Int] = []
+        var nextInput = 0
+        for c in slots {
+            if c == "l" {
+                args.append(nextInput < inputs.count ? inputs[nextInput] : 1)
+                nextInput += 1
+            } else {
+                let size = c == "p" ? 8 : 4096
+                let b = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
+                b.initializeMemory(as: UInt8.self, repeating: 0, count: size)
+                buffers.append(b)
+                args.append(Int(bitPattern: b))
+            }
+        }
+        try call(String(format: "probe 0x%04X", code)) { h in
+            args.withUnsafeMutableBufferPointer { a in fx_prop_any(kind == "C" ? 2 : 1, h, code, slots.count, a.baseAddress) }
+        }
+        var out: [String] = []
+        var b = 0
+        for c in slots where c != "l" {
+            let p = buffers[b]; b += 1
+            switch c {
+            case "p": out.append("\(p.load(as: Int.self))")
+            case "s": out.append("\"" + String(cString: p.assumingMemoryBound(to: CChar.self)) + "\"")
+            default:
+                let longs = (0..<32).map { p.load(fromByteOffset: $0 * 8, as: Int.self) }
+                let used = (longs.lastIndex { $0 != 0 } ?? -1) + 1
+                out.append("[" + longs.prefix(max(used, 1)).map { String($0) }.joined(separator: ",") + "]")
+            }
+        }
+        return out
+    }
+
+    /// The camera's own PTP property: its type, the values it offers, and the
+    /// value now. Nil where the camera does not have it.
+    public func ptpProperty(_ code: Int) -> (type: Int, form: Int, options: [Int], value: Int?)? {
+        var type = 0, form = 0, count = 0
+        guard (try? call("GetPropertyCaps") { fx_ptp_caps($0, code, &type, &form, &count, nil) }) != nil else { return nil }
+        var options = [Int](repeating: 0, count: max(0, min(count, 1024)))
+        if !options.isEmpty {
+            _ = try? call("GetPropertyCaps") { h in options.withUnsafeMutableBufferPointer { fx_ptp_caps(h, code, &type, &form, &count, $0.baseAddress) } }
+        }
+        var value = 0
+        let got = (try? call("GetPropertyValue") { fx_ptp_get($0, code, type, &value) }) != nil
+        return (type, form, options, got ? value : nil)
+    }
+
     /// Any ReleaseEx mode, for probing from the command line. Returns AF status.
     public func releaseRaw(_ mode: Int) throws -> Int {
         var opt = 0, af = 2

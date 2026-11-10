@@ -275,17 +275,28 @@ extension TetherSession {
         guard panel.runModal() == .OK, let url = panel.url, let image = NSImage(contentsOf: url) else { return }
         overlayFile = image
         ghostShotID = nil
+        ghostFollowsLatest = false
         if ghostOpacity < 0.3 { ghostOpacity = 0.6 }
     }
 
     func clearOverlay() {
         overlayFile = nil
         ghostShotID = nil
+        ghostFollowsLatest = false
+    }
+
+    func overlayLatestShot() {
+        overlayFile = nil
+        ghostShotID = nil
+        ghostFollowsLatest = true
+        if ghostOpacity < 0.3 { ghostOpacity = 0.4 }
     }
 
     /// The picture laid over the liveview, from a file or from a shot.
     var overlayImage: NSImage? {
-        overlayFile ?? ghostShotID.flatMap { id in shots.first { $0.id == id }?.preview }
+        if let overlayFile { return overlayFile }
+        if ghostFollowsLatest { return shots.first { $0.preview != nil && !$0.isStillArriving }?.preview }
+        return ghostShotID.flatMap { id in shots.first { $0.id == id }?.preview }
     }
 
     func codeRead(_ payload: String) {
@@ -295,5 +306,18 @@ extension TetherSession {
         if naming != .code { naming = .code } else { applyNaming() }
         NSSound(named: "Tink")?.play()
         show("Code \(clean): next shots are named for it", .ok)
+    }
+
+    /// Product keeps the newest shot over the liveview to line the next one up;
+    /// astro and movie switch the camera too, and leaving them switches back.
+    func chooseWorkMode(_ mode: TetherWorkMode) {
+        let previous = workMode
+        workMode = mode
+        overlays = mode.overlays
+        autoReview = mode.reviewsShots
+        if mode == .product { overlayLatestShot() } else if previous == .product, ghostFollowsLatest { clearOverlay() }
+        if mode == .astro { setAstro(true) } else if astro { setAstro(false) }
+        if mode == .movie { setMovie(true) } else if previous == .movie, isMovie { setMovie(false) }
+        show("\(mode.label) mode", .info)
     }
 }

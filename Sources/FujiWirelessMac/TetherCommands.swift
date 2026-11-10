@@ -68,6 +68,10 @@ struct TetherCommands: Commands {
                 .keyboardShortcut("/", modifiers: [.command])
         }
         CommandGroup(after: .toolbar) {
+            Picker("Work Mode", selection: Binding(get: { tether.workMode }, set: { if let m = $0 { tether.chooseWorkMode(m) } })) {
+                ForEach(TetherWorkMode.allCases) { Text($0.label).tag(Optional($0)) }
+            }
+            Divider()
             ForEach(TetherOverlay.allCases) { overlay in
                 Toggle(overlay.label, isOn: Binding(
                     get: { tether.overlays.contains(overlay) },

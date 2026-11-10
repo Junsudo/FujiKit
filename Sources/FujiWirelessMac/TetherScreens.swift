@@ -149,6 +149,7 @@ extension TetherOverlay {
         case .peaking: return "scope"
         case .zebra: return "circle.lefthalf.striped.horizontal"
         case .shadowZebra: return "circle.lefthalf.striped.horizontal.inverse"
+        case .falseColor: return "paintpalette"
         }
     }
 }

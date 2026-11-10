@@ -119,7 +119,7 @@ struct TetherRun: Equatable {
 }
 
 enum TetherOverlay: String, CaseIterable, Identifiable {
-    case histogram, grid, center, peaking, zebra, shadowZebra
+    case histogram, grid, center, peaking, zebra, shadowZebra, falseColor
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -129,13 +129,41 @@ enum TetherOverlay: String, CaseIterable, Identifiable {
         case .peaking: return "Focus peaking"
         case .zebra: return "Highlight zebra"
         case .shadowZebra: return "Shadow zebra"
+        case .falseColor: return "False color"
         }
     }
 }
 
 /// What the decoder works into each frame.
+/// A kind of shoot: one choice sets the picture aids, review and the camera
+/// mode that kind of work wants. Settings changed afterwards stay changed.
+enum TetherWorkMode: String, CaseIterable, Identifiable {
+    case studio, product, astro, timelapse, movie
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .studio: return "Studio"
+        case .product: return "Product"
+        case .astro: return "Astro"
+        case .timelapse: return "Timelapse"
+        case .movie: return "Movie"
+        }
+    }
+    var overlays: Set<TetherOverlay> {
+        switch self {
+        case .studio: return [.histogram, .grid]
+        case .product: return [.histogram, .grid, .center, .zebra]
+        case .astro: return [.histogram]
+        case .timelapse: return [.histogram, .zebra]
+        case .movie: return [.histogram, .falseColor]
+        }
+    }
+    /// Each shot opens large after it lands: for looking at every frame, not for runs.
+    var reviewsShots: Bool { self == .studio || self == .product }
+}
+
 struct TetherEffects: Sendable {
-    var peaking = false, zebra = false, shadow = false
+    var peaking = false, zebra = false, shadow = false, falseColor = false
     var peakColor: CIColor?
     var peakHigh = false
 }
@@ -154,6 +182,9 @@ final class TetherLive {
     }()
     var frame: NSImage?
     var image: CGImage?
+    /// The frame before any picture aid was drawn into it: what the histogram
+    /// and the spot meter read, so false color or zebra do not skew them.
+    var source: CGImage?
 }
 
 /// What follows the picture at a few updates a second.
@@ -215,7 +246,10 @@ final class TetherSession: ObservableObject {
             let now = Date()
             if newValue == nil || now.timeIntervalSince(slowFrameAt) > 0.25 {
                 slowFrameAt = now
-                pulse.slowFrame = newValue
+                pulse.slowFrame = live.source.map { NSImage(cgImage: $0, size: newValue?.size ?? .zero) } ?? newValue
+                // A spot reading follows the light, not the moment it was taken.
+                if let s = spotReading, let src = live.source ?? live.image,
+                   let stops = TetherFalseColor.stops(in: src, x: s.x, y: s.y) { spotReading = (s.x, s.y, stops) }
             }
         }
     }
@@ -238,6 +272,10 @@ final class TetherSession: ObservableObject {
     @Published var compareShotID: UUID?
     /// Laid over the liveview to line up the next frame.
     @Published var ghostShotID: UUID?
+    /// The overlay is always the newest shot: onion skin for product and stop motion.
+    @Published var ghostFollowsLatest = false
+    /// Option-click on the liveview: where, and how bright against middle grey.
+    @Published var spotReading: (x: Double, y: Double, stops: Double)?
     @Published var ghostOpacity = 0.4
     /// A layout or reference picture from a file, laid over the liveview.
     @Published var overlayFile: NSImage?
@@ -285,6 +323,9 @@ final class TetherSession: ObservableObject {
     /// Night sky: manual focus at the remembered star position, the AF lamp
     /// off, a red window, and the star meter on.
     @Published var astro = false
+    @Published var workMode: TetherWorkMode? {
+        didSet { UserDefaults.standard.set(workMode?.rawValue, forKey: "tether.workMode") }
+    }
     /// Where stars were sharp last time, for this camera.
     @Published var starFocus: Int?
     /// A magnified patch of liveview, where stars are measured.
@@ -334,8 +375,7 @@ final class TetherSession: ObservableObject {
         didSet {
             UserDefaults.standard.set(overlays.map(\.rawValue), forKey: "tether.overlays")
             refreshEffects()
-        shared.backup = backupFolder
-        applyNaming()
+            if overlays.contains(.falseColor), !oldValue.contains(.falseColor) { exposurePreviewForFalseColor() }
         }
     }
     @Published var autoReview: Bool {
@@ -513,6 +553,9 @@ final class TetherSession: ObservableObject {
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/FujiTether", isDirectory: true)
         shared.folder = saveFolder
         refreshEffects()
+        shared.backup = backupFolder
+        applyNaming()
+        workMode = d.string(forKey: "tether.workMode").flatMap(TetherWorkMode.init(rawValue:))
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {

@@ -1,0 +1,7 @@
+# fuji-cli. Which PTP properties move with the light: run it, then point the
+# camera at a lamp and at a dark corner a few times within 40 s. Reads only.
+priority 2
+live on
+ptpwatch 40
+live off
+priority 1

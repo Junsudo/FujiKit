@@ -59,6 +59,16 @@ struct TetherPreview: View {
                     TetherStarMeter(tether: tether)
                         .position(x: rect.minX + 131, y: rect.minY + 66)
                 }
+                if let spot = tether.spotReading, tether.frameSize != nil, !tether.loupe {
+                    TetherSpotMark(stops: spot.stops)
+                        .position(x: rect.minX + spot.x * rect.width, y: rect.minY + spot.y * rect.height + 12)
+                        .allowsHitTesting(false)
+                }
+                if tether.overlays.contains(.falseColor), tether.frameSize != nil {
+                    TetherFalseColorLegend()
+                        .position(x: rect.midX, y: rect.minY + 22)
+                        .allowsHitTesting(false)
+                }
                 if histogramOnPicture, tether.overlays.contains(.histogram), tether.frameSize != nil {
                     TetherPulseHistogram(pulse: tether.pulse, onPicture: true)
                         .frame(width: 180, height: 90)
@@ -69,7 +79,9 @@ struct TetherPreview: View {
             .contentShape(Rectangle())
             .onTapGesture { point in
                 guard rect.width > 0, rect.height > 0, rect.contains(point) else { return }
-                tether.focus(atX: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
+                let x = (point.x - rect.minX) / rect.width, y = (point.y - rect.minY) / rect.height
+                // Option-click reads the light there; a plain click focuses.
+                if NSEvent.modifierFlags.contains(.option) { tether.meterSpot(x: x, y: y) } else { tether.spotReading = nil; tether.focus(atX: x, y: y) }
             }
             .overlay(alignment: .bottom) { transferPill }
             .overlay(alignment: .bottom) {

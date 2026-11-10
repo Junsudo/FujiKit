@@ -194,4 +194,8 @@ long fx_set_time_diff(void *handle, long hour, long minute);
 long fx_custom_apo_range(void *handle, long *lo, long *hi);
 long fx_time_diff_cap(void *handle, long *nh, long *nm, long *hours, long *minutes);
 
+long fx_prop_any(int kind, void *handle, long code, long n, long *args);
+long fx_ptp_get(void *handle, long code, long type, void *value);
+long fx_ptp_caps(void *handle, long code, long *type, long *valueType, long *count, void *values);
+
 #endif

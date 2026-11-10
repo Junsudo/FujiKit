@@ -385,6 +385,7 @@ extension TetherSession {
         e.peaking = overlays.contains(.peaking) || (camera != nil && isManualFocus)
         e.zebra = overlays.contains(.zebra)
         e.shadow = overlays.contains(.shadowZebra)
+        e.falseColor = overlays.contains(.falseColor)
         if let camera {
             e.peakColor = [CIColor(red: 1, green: 1, blue: 1), CIColor(red: 1, green: 0.15, blue: 0.1),
                            CIColor(red: 0.2, green: 0.45, blue: 1), CIColor(red: 1, green: 0.9, blue: 0.1)][camera.color]
@@ -530,5 +531,14 @@ extension TetherSession {
         // In manual focus a click only moves the frame and the zoom with it:
         // the body's instant AF would otherwise refocus a carefully set lens.
         if let failure { show("AF frame: \(failure)", .warn) } else if !isManualFocus { autofocus() }
+    }
+
+    /// False color reads the liveview's brightness, which follows the exposure
+    /// only with EXPOSURE PREVIEW on: switched on with it where the camera
+    /// offers it.
+    func exposurePreviewForFalseColor() {
+        guard let control = XSDKControl.all.first(where: { $0.id == "expreview" }), let state = controls["expreview"],
+              state.value != 1, state.options.contains(1) else { return }
+        set(control, to: 1)
     }
 }

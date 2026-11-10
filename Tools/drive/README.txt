@@ -22,3 +22,9 @@ camera clock (set to the Mac on purpose).
 A single script by hand:
   app:      FUJI_TETHER_DRIVE=$PWD/Tools/drive/01-liveview.txt ~/Applications/FujiUSB.app/Contents/MacOS/FujiUSB
   fuji-cli: .build/debug/fuji-cli xsdk-probe --usb --script Tools/drive/06-sdk-experiments.txt
+
+Reading what the SDK does not document (fuji-cli, reads only):
+  10-undocumented-read.txt  every G/C code in Tools/sdk/gfx100rf_api_codes.tsv, then every PTP property
+  11-meter-hunt.txt         which PTP properties change while the light changes
+Tools/sdk/api_table.c dumps the model's own code table without a camera:
+  clang -o /tmp/t Tools/sdk/api_table.c && /tmp/t Vendor/FujiXSDK/macOS/FF0021API.bundle/Contents/MacOS/FF0021API

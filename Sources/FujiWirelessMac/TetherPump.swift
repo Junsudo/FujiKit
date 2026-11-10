@@ -65,9 +65,12 @@ extension TetherSession {
                         if shared.claimFrame() {
                             let effects = shared.effects
                             decode.async {
-                                let picture = Self.decode(data, effects: effects)
+                                let (picture, source) = Self.decode(data, effects: effects)
                                 DispatchQueue.main.async {
-                                    MainActor.assumeIsolated { self?.frame = picture }
+                                    MainActor.assumeIsolated {
+                                        self?.live.source = source
+                                        self?.frame = picture
+                                    }
                                     shared.frameShown()
                                     // From the last byte read to the layer holding the picture.
                                     shared.metrics.shown(Double(DispatchTime.now().uptimeNanoseconds - arrived) / 1e6)
@@ -323,16 +326,17 @@ extension TetherSession {
     }
 
     /// JPEG to a ready bitmap, with any picture aids, before the main thread sees it.
-    nonisolated static func decode(_ data: Data, effects: TetherEffects) -> NSImage? {
+    nonisolated static func decode(_ data: Data, effects: TetherEffects) -> (NSImage?, CGImage?) {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               var image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-        else { return nil }
-        if effects.peaking || effects.zebra || effects.shadow,
+        else { return (nil, nil) }
+        let plain = image
+        if effects.peaking || effects.zebra || effects.shadow || effects.falseColor,
            let worked = ProcessedLiveview.applyEffects(image, zebra: effects.zebra, shadowZebra: effects.shadow, peaking: effects.peaking,
-                                                       peakColor: effects.peakColor, peakHigh: effects.peakHigh) {
+                                                       peakColor: effects.peakColor, peakHigh: effects.peakHigh, falseColor: effects.falseColor) {
             image = worked
         }
-        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        return (NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)), plain)
     }
 
 

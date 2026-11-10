@@ -410,6 +410,46 @@ func runScript(_ cam: XSDKCamera, path: String) {
                     } catch { say("  \(c.id): \(error)") }
                 }
                 say("dump: \(ok) of \(table.count) read")
+            case "probe", "probeall":
+                // The model's own table: code, name, parameter shape, and calls never to make.
+                let tsv = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                    .appendingPathComponent("Tools/sdk/gfx100rf_api_codes.tsv")
+                let rows = ((try? String(contentsOf: tsv, encoding: .utf8)) ?? "").split(separator: "\n").dropFirst()
+                    .map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }
+                let wanted: [[String]]
+                if w[0] == "probe" {
+                    let code = Int(w[1].replacingOccurrences(of: "0x", with: ""), radix: 16) ?? -1
+                    wanted = rows.filter { Int($0[0].dropFirst(2), radix: 16) == code }
+                } else {
+                    wanted = rows.filter { ($0[2].first == "G" || $0[2].first == "C") && !$0[3].contains("refused") }
+                }
+                let inputs = w.count > 2 ? w[2].split(separator: " ").compactMap { Int($0) } : []
+                for r in wanted {
+                    if r[4] == "yes" { say("  \(r[0]) \(r[1]): never called"); continue }
+                    do { say("  \(r[0]) \(r[1]) \(r[2]) = \(try cam.probe(code: Int(r[0].dropFirst(2), radix: 16)!, sig: r[2], inputs: inputs).joined(separator: " "))") }
+                    catch { say("  \(r[0]) \(r[1]) \(r[2]): \(error)") }
+                }
+            case "ptpscan", "ptpwatch":
+                // Every PTP property the camera answers for, then (watch) which ones move.
+                var found: [Int: Int?] = [:]
+                for code in Array(0x5000...0x50FF) + Array(0xD000...0xD3FF) {
+                    if let p = cam.ptpProperty(code) {
+                        found[code] = p.value
+                        if w[0] == "ptpscan" { say(String(format: "  0x%04X type %d form %d options %d value ", code, p.type, p.form, p.options.count) + (p.value.map(String.init) ?? "-")) }
+                    }
+                }
+                say("ptp properties: \(found.count)")
+                if w[0] == "ptpwatch" {
+                    let end = Date().addingTimeInterval(Double(w.count > 1 ? Int(w[1]) ?? 20 : 20))
+                    var last = found
+                    while Date() < end {
+                        for code in found.keys.sorted() {
+                            var v: Int? = nil
+                            if let p = cam.ptpProperty(code) { v = p.value }
+                            if v != last[code] ?? nil { say(String(format: "  %@ 0x%04X %@ -> %@", "\(Date().timeIntervalSince1970)", code, String(describing: last[code] ?? nil), String(describing: v))); last[code] = v }
+                        }
+                    }
+                }
             case "still":
                 // Back to stills if a movie step left the camera in movie mode.
                 if let m = cam.mode(), m >= 0x100 { try cam.setMode(0x1); usleep(1_500_000) }

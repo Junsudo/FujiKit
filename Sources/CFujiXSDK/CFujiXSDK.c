@@ -297,3 +297,32 @@ long fx_set_time_diff(void *h, long hh, long mm) { return p_set(h, 0x4007L, 2L, 
 // Custom AUTO POWER OFF ("2 MIN" slot): min and max.
 long fx_custom_apo_range(void *h, long *lo, long *hi) { return p_cap(h, 0x4237L, 2L, lo, hi); }
 long fx_time_diff_cap(void *h, long *nh, long *nm, long *hours, long *minutes) { return p_cap(h, 0x4012L, 4L, nh, nm, hours, minutes); }
+
+// Any code of the model's table, read only: kind 1 GetProp, 2 CapProp. The
+// arguments go as longs (pointers cast), as the variadic call wants on arm64.
+long fx_prop_any(int kind, void *h, long code, long n, long *a) {
+    f_prop f = kind == 2 ? p_cap : p_get;
+    switch (n) {
+    case 0: return f(h, code, 0L);
+    case 1: return f(h, code, 1L, a[0]);
+    case 2: return f(h, code, 2L, a[0], a[1]);
+    case 3: return f(h, code, 3L, a[0], a[1], a[2]);
+    case 4: return f(h, code, 4L, a[0], a[1], a[2], a[3]);
+    case 5: return f(h, code, 5L, a[0], a[1], a[2], a[3], a[4]);
+    case 6: return f(h, code, 6L, a[0], a[1], a[2], a[3], a[4], a[5]);
+    default: return -1;
+    }
+}
+// The camera's own PTP properties by code, outside the API table. Shapes from
+// the SDK's trace strings: (hCamera, code, dataType, pValue) and
+// (hCamera, code, pDataType, pValueType, pCount, pValues).
+long fx_ptp_get(void *h, long code, long type, void *value) {
+    static long (*f)(void *, long, long, void *);
+    if (!f) f = (long (*)(void *, long, long, void *))dlsym(lib, "XSDK_GetPropertyValue");
+    return f ? f(h, code, type, value) : -1;
+}
+long fx_ptp_caps(void *h, long code, long *type, long *valueType, long *count, void *values) {
+    static long (*f)(void *, long, long *, long *, long *, void *);
+    if (!f) f = (long (*)(void *, long, long *, long *, long *, void *))dlsym(lib, "XSDK_GetPropertyCaps");
+    return f ? f(h, code, type, valueType, count, values) : -1;
+}

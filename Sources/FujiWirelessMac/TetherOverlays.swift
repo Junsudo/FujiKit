@@ -136,8 +136,18 @@ enum ProcessedLiveview {
 
     /// `peakColor` follows the camera's own MF assist when it is set to peaking.
     static func applyEffects(_ cg: CGImage, zebra: Bool, shadowZebra: Bool = false, peaking: Bool, isolate: Int = 0,
-                             peakColor: CIColor? = nil, peakHigh: Bool = false) -> CGImage? {
+                             peakColor: CIColor? = nil, peakHigh: Bool = false, falseColor: Bool = false) -> CGImage? {
         var ci = CIImage(cgImage: cg)
+        // False color takes the place of the picture; zebras would only repeat it.
+        if falseColor {
+            ci = ci.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
+                "inputGVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
+                "inputBVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            ]).applyingFilter("CIColorMap", parameters: ["inputGradientImage": TetherFalseColor.gradient])
+        }
         // Channel isolate — zero out the other two channels. Not a colour
         // conversion, just a look at what one channel contributes.
         if isolate == 1 {
@@ -156,7 +166,7 @@ enum ProcessedLiveview {
                 "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
             ])
         }
-        if zebra {
+        if zebra, !falseColor {
             // Any pixel above the threshold → orange. Keep the rest untouched.
             let mask = ci.applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: 0.299, y: 0.587, z: 0.114, w: 0),
@@ -171,7 +181,7 @@ enum ProcessedLiveview {
                 kCIInputMaskImageKey: mask,
             ])
         }
-        if shadowZebra {
+        if shadowZebra, !falseColor {
             let mask = ci.applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: 0.299, y: 0.587, z: 0.114, w: 0),
                 "inputGVector": CIVector(x: 0.299, y: 0.587, z: 0.114, w: 0),
@@ -305,5 +315,95 @@ struct ScrollListener: NSViewRepresentable {
             coordinator?.onScroll(dy)
         }
         override var acceptsFirstResponder: Bool { true }
+    }
+}
+
+/// Display brightness in bands, the way a cinema monitor shows exposure.
+/// Values are of the sRGB picture the camera sends (film simulation and all),
+/// not of the RAW: middle grey (18% linear) sits at 0.46 there.
+enum TetherFalseColor {
+    struct Band { let from, to: Double; let color: (Double, Double, Double); let name: String }
+    static let bands: [Band] = [
+        Band(from: 0.00, to: 0.03, color: (0.45, 0.10, 0.65), name: "Crushed"),
+        Band(from: 0.03, to: 0.12, color: (0.10, 0.30, 0.95), name: "Shadow"),
+        Band(from: 0.42, to: 0.50, color: (0.15, 0.75, 0.25), name: "Grey 18%"),
+        Band(from: 0.60, to: 0.68, color: (0.95, 0.50, 0.70), name: "Skin"),
+        Band(from: 0.93, to: 0.98, color: (1.00, 0.85, 0.10), name: "Bright"),
+        Band(from: 0.98, to: 1.01, color: (0.95, 0.10, 0.10), name: "Clipped"),
+    ]
+
+    static func color(at v: Double) -> (Double, Double, Double) {
+        if let b = bands.first(where: { v >= $0.from && v < $0.to }) { return b.color }
+        let g = v * 0.85    // outside a band: the picture in grey, a little dimmed
+        return (g, g, g)
+    }
+
+    /// 256 by 1 for CIColorMap.
+    static let gradient: CIImage = {
+        var bytes = [UInt8](repeating: 255, count: 256 * 4)
+        for i in 0..<256 {
+            let c = color(at: Double(i) / 255)
+            bytes[i * 4] = UInt8(c.0 * 255); bytes[i * 4 + 1] = UInt8(c.1 * 255); bytes[i * 4 + 2] = UInt8(c.2 * 255)
+        }
+        return CIImage(bitmapData: Data(bytes), bytesPerRow: 256 * 4, size: CGSize(width: 256, height: 1),
+                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+    }()
+
+    /// Stops from middle grey of a patch of the picture, read in linear light.
+    static func stops(in image: CGImage, x: Double, y: Double, radius: Double = 0.012) -> Double? {
+        let w = image.width, h = image.height
+        let side = max(3, Int(Double(min(w, h)) * radius * 2))
+        let cx = Int(x * Double(w)), cy = Int(y * Double(h))
+        let rect = CGRect(x: max(0, cx - side / 2), y: max(0, cy - side / 2), width: side, height: side)
+            .intersection(CGRect(x: 0, y: 0, width: w, height: h))
+        guard !rect.isEmpty, let patch = image.cropping(to: rect) else { return nil }
+        let pw = patch.width, ph = patch.height
+        var px = [UInt8](repeating: 0, count: pw * ph * 4)
+        guard let ctx = CGContext(data: &px, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: pw * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        ctx.draw(patch, in: CGRect(x: 0, y: 0, width: pw, height: ph))
+        func linear(_ v: UInt8) -> Double {
+            let c = Double(v) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        var sum = 0.0
+        for i in 0..<(pw * ph) { sum += 0.2126 * linear(px[i * 4]) + 0.7152 * linear(px[i * 4 + 1]) + 0.0722 * linear(px[i * 4 + 2]) }
+        let mean = sum / Double(pw * ph)
+        return mean > 0 ? log2(mean / 0.18) : -10
+    }
+}
+
+/// The bands, along the bottom of the picture while false color is on.
+struct TetherFalseColorLegend: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(TetherFalseColor.bands, id: \.name) { b in
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color(red: b.color.0, green: b.color.1, blue: b.color.2))
+                        .frame(width: 10, height: 10)
+                    Text(b.name).font(.system(size: 10, weight: .medium)).foregroundStyle(.white.opacity(0.9))
+                }
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(.black.opacity(0.55), in: Capsule())
+    }
+}
+
+/// An option-click reading: a ring on the patch and its stops from middle grey.
+struct TetherSpotMark: View {
+    let stops: Double
+    var body: some View {
+        VStack(spacing: 3) {
+            Circle().stroke(.white, lineWidth: 1.5).frame(width: 22, height: 22)
+                .overlay(Circle().stroke(.black.opacity(0.5), lineWidth: 3.5).frame(width: 22, height: 22).blendMode(.multiply))
+            Text(stops < -9 ? "black" : String(format: "%+.1f EV", stops))
+                .font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(.black.opacity(0.6), in: Capsule())
+        }
     }
 }

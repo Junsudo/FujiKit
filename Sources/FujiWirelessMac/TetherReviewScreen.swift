@@ -103,7 +103,8 @@ struct TetherReviewPane: View {
     @State private var dragBase: CGPoint?
 
     private var image: NSImage? { full ?? shot.preview }
-    private var showClipping: Bool { tether.overlays.contains(.zebra) }
+    private var showClipping: Bool { tether.overlays.contains(.zebra) || falseColor }
+    private var falseColor: Bool { tether.overlays.contains(.falseColor) }
 
     private var pixels: CGSize? {
         guard let rep = image?.representations.first, rep.pixelsWide > 0 else { return image?.size }
@@ -156,12 +157,14 @@ struct TetherReviewPane: View {
             full = await Task.detached { TetherImages.quickest(files) }.value
             if let sharper = await Task.detached(operation: { TetherImages.sharpest(files) }).value { full = sharper }
         }
-        .task(id: "\(showClipping)\(shot.files.count)") {
+        .task(id: "\(showClipping)\(falseColor)\(shot.files.count)") {
             guard showClipping else { clipped = nil; return }
-            let files = shot.files, preview = shot.preview
+            let files = shot.files, preview = shot.preview, falseColor = falseColor
             clipped = await Task.detached { () -> NSImage? in
                 guard let base = files.first.flatMap({ TetherImages.thumbnail($0, side: 2400) }) ?? preview else { return nil }
-                return ProcessedLiveview.applyEffects(base, zebra: true, peaking: false)
+                guard let cg = base.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                      let out = ProcessedLiveview.applyEffects(cg, zebra: !falseColor, peaking: false, falseColor: falseColor) else { return nil }
+                return NSImage(cgImage: out, size: base.size)
             }.value
         }
     }

@@ -1,0 +1,183 @@
+function	parameter names from the SDK's own trace
+1PushAF	
+CancelS1	
+ChangePassword	pCurrentPassword=0x%04x, pNewPassword=0x%04x
+ClearAllImage	hCamera=%08xh
+Close	hCamera=%08xh
+DeleteImage	hCamera=%08xh
+Detect	pCount=%08xh
+Exit	
+FocusPosToDistance	pulse=%d, zoomPos=%d, pNumerator=0x%08x, pDenominator=0x%08x
+GetAEAFLock	pSetting=0x%04x
+GetAEAFLockButton	pSetting=0x%04x
+GetAELock	pAELock=0x%04x
+GetAEMode	pAeMode=0x%04x
+GetAFOnForMBD200	pFunction=0x%04x
+GetAperture	pIrisValue=0x%04x
+GetApertureCaps	pValidIrisOpen=0x%08X, pValidIrisClose=0x%08X
+GetBCRAppendDelimiter	pDelimiter=0x%04x
+GetBKT	pBKT=0x%04x
+GetBKTChange	pBKTChange=0x%04x
+GetBKTFrame	pBKTFrame= 0x%08x
+GetBKTOrder	pBKTOrder=0x%04x
+GetBKTSelection	pBKTSelection=0x%04x
+GetBKTStep	pBKTStep=0x%04x
+GetBufferCapacity	pShootFrameNum=0x%08x, pBlankFrameNum=0x%08x
+GetBuiltinFlashMode	pBuiltinFlashMode=0x%04x
+GetBurstInterval	pBurstInterval=0x%04x
+GetBurstNumber	pBurstNumber=0x%04x
+GetButtonsAndDials	pSetting=0x%04x
+GetCenterButton	pSetting=0x%04x
+GetCenterPhotometryRange	pCenterPhotometryRange=0x%04x
+GetChangedProperty	pChangedProperty=0x%08x
+GetCommandDialSetting	pRotateDir=0x%08x, pChangeMainSub=0x%08x, pApertureSetting=0x%08x, pMenusAndPlayback=0x%08x
+GetCommentEx	pCommentEx=0x%04x
+GetCommentWriteSetting	pSetting=0x%04x
+GetCompensationStep	pCompensationStep=0x%04x
+GetCustomPreviewTime	pPreviewTime=0x%08x
+GetDetectCameraRotation	pSetting=0x%04x
+GetDeviceInfo	hCamera=%08xh, pDevInfo=0x%08x
+GetDigitalZoom	hCamera=%08xh, pMagnification=0x%08x
+GetDrangeMode	pDrangeMode=0x%04x
+GetErrorNumber	
+GetExposureBias	pExposureBias=0x%04x
+GetExposureDelay	pExposureDelay=0x%04x
+GetExposureSimpleSet	pExposureSimpleSet=0x%04x
+GetExposureStep	pExposureStep=0x%04x
+GetFilmSimulationTune	mode= %d, item= %d, pTune= 0x%08x
+GetFirmwareFileVersion	pFilePath=%s, pFirmwareVersion=0x%08xh
+GetFirmwareVersion	
+GetFlashCommanderMode	1_1 = 0x%08x, 1_2 = 0x%08x, 2_1 = 0x%08x, 2_2 = 0x%08x, 3_1 = 0x%08x, 3_2 = 0x%08x
+GetFlashManualMode	pPower=0x%04x
+GetFlashMode	pFlashMode=0x%04x
+GetFlashRepeatingMode	pPower= 0x%08x, pRepeatCount= 0x%08x, pRepeatInterval= 0x%08x
+GetFlashShutterLimit	pFlashShutterLimit=0x%04x
+GetFlashTuneSpeed	pFlashTuneSpeed=0x%04x
+GetFocusLength	
+GetIllumination	pSetting=0x%04x
+GetLensFNumberList	nZoomPos=%d, *pFNumberCount=%d, pFNumberList=0x%08X
+GetLensFocusLengthList	nZoomPos=%d, *pFocusLength=0x%08X, p35mmFocusLength=0x%08X
+GetLensInfo	
+GetLensVersion	
+GetLensZoomPosCaps	pZoomPosMin=0x%08X, pZoomPosMax=0x%08X
+GetLightTune	pLightTune=0x%04x
+GetLiveViewBrightness	pSetting=0x%04x
+GetLiveViewColorMode	pColor=0x%04x
+GetLiveViewCondition	hCamera=0x%08x, pLiveViewCondition=0x%08x
+GetLiveViewExposure	hCamera=0x%08x, pExposure=0x%08x
+GetLiveViewStyle	
+GetLiveViewTuning	hCamera=0x%08x, pTuning=0x%08x
+GetLiveViewWhiteBalanceGain	
+GetLiveViewWhiteBalanceMode	hCamera=0x%08x, pWbMode=0x%08x
+GetMBD200Batteries	pType=0x%04x
+GetMeteringMode	pAeMode=0x%04x
+GetModelingFlash	pModelingFlash=0x%04x
+GetMultiSelectorButton	pSetting=0x%04x
+GetNonCPULensData	pFocalLength=0x%08x, pMaxAperture=0x%08x
+GetPBSound	
+GetPhotometryLevel	meteringMode= %d, pPhotometryLevel= 0x%08x
+GetPriorityMode	pPriorityMode=0x%08x
+GetPropertyCaps	
+GetPropertyValue	
+GetRedEyeCorrectMode	
+GetSensitivity	pAeMode=0x%04x
+GetSerialMode	pMode=0x%04x
+GetSerialNo	devIndex=%d, pSerialNo=0x%08x
+GetShutterSpeed	pShutterSpeed=0x%04x, pExtensionBit=0x%04x
+GetStandbyMode	hCamera=%08xh, pStandbyMode=0x%08x
+GetToneMode	pToneMode=0x%04x
+GetTotalShotCount	hCamera=%08xh
+GetVersionString	pVersionString=0x%08x
+GetVideoMode	pMode=0x%08x
+GetVideoOutOnOff	
+GetViewfinderWarning	pSetting=0x%04x
+GetWhiteBalanceGain	hCamera=%08xh, pRGain=%d, pBGain=%d
+GetZoomPosition	hCamera=%08xh, pZoomPos=0x%08x
+IncShutterExchangeCount	hCamera=0x%08x
+Init	
+Open	devIndex=%d, phCamera=%08xh, callback=0x%08x, userParam=0x%08x
+PowerOFF	hCamera=0x%08x
+ReadImage	hCamera=%08xh, pData=0x%08x, dataSize=%d
+ReadImageInfo	
+ReadThumbnail	
+ResetShotCount	hCamera=%08xh
+ResetTotalShotCount	hCamera=%08xh
+SetAEAFLock	setting=%d
+SetAEAFLockButton	setting=%d
+SetAELock	aeLock=%d
+SetAEMode	aeMode=%d
+SetAFOnForMBD200	function=%d
+SetAperture	irisValue=%d
+SetAutoWhiteBalance	pResult = 0x%04x
+SetBCRAppendDelimiter	delimiter=%d
+SetBKT	bkt=%d
+SetBKTChange	bktChange=%d
+SetBKTFrame	bktFrame= %d
+SetBKTOrder	bktOrder=%d
+SetBKTSelection	bktSelection=%d
+SetBKTStep	bktStep=%d
+SetBuiltinFlashMode	builtinFlashMode=%d
+SetBurstInterval	burstInterval=%d
+SetBurstNumber	burstNumber=%d
+SetButtonsAndDials	setting=%d
+SetCenterButton	setting=%d
+SetCenterPhotometryRange	centerPhotometryRange=%d
+SetCommandDialSetting	rotateDir=%d, changeMainSub=%d, apertureSetting=%d, menusAndPlayback=%d
+SetCommentEx	pCommentEx=%s
+SetCommentWriteSetting	setting=%d
+SetCompensationStep	compensationStep=%d
+SetCustomPreviewTime	previewTime=%d
+SetDetectCameraRotation	setting=%d
+SetDigitalZoom	hCamera=%08xh, magnification=%d
+SetDrangeMode	drangeMode=%d
+SetExposureBias	exposureBias=%d
+SetExposureDelay	exposureDelay=%d
+SetExposureSimpleSet	exposureSimpleSet=%d
+SetExposureStep	exposureStep=%d
+SetFilmSimulationTune	mode= %d, item= %d, tune=%d
+SetFlashCommanderMode	1_1 = %d, 1_2 = %d, 2_1 = %d, 2_2 = %d, 3_1 = %d, 3_2 = %d, 4 = %d
+SetFlashManualMode	power=%d
+SetFlashMode	flashMode=%d
+SetFlashRepeatingMode	power= %d, repeatCount= %d, repeatInterval= %d
+SetFlashShutterLimit	flashShutterLimit=%d
+SetFlashTuneSpeed	flashTuneSpeed=%d
+SetFocusLength	
+SetIllumination	setting=%d
+SetLightTune	lightTune=%d
+SetLiveViewBrightness	setting=%d
+SetLiveViewColorMode	color=%d
+SetLiveViewCondition	hCamera=%08xh, liveViewCondition=%d
+SetLiveViewExposure	hCamera=%08xh, exposure=%d
+SetLiveViewStyle	
+SetLiveViewTuning	hCamera=%08xh, tuning=%d
+SetLiveViewWhiteBalanceGain	
+SetLiveViewWhiteBalanceMode	hCamera=%08xh, wbMode=%d
+SetMBD200Batteries	type=%d
+SetMeteringMode	meteringMode=%d
+SetModelingFlash	modelingFlash=%d
+SetMultiSelectorButton	setting=%d
+SetNonCPULensData	focalLength=%d, maxAperture=%d
+SetPBSound	
+SetPhotometryLevel	meteringMode= %d, PhotometryLevel= %d
+SetPriorityMode	priorityMode=%d
+SetPropertyValue	
+SetRedEyeCorrectMode	
+SetSensitivity	sensitivity=%d
+SetSerialMode	mode=%d
+SetShootingTimeout	
+SetShutterSpeed	shutterSpeed=%d, extensionBit=%d
+SetStandbyMode	hCamera=%08xh, standbyMode=%d
+SetToneMode	toneMode=%d
+SetVideoMode	mode=%d
+SetVideoOutOnOff	
+SetViewfinderWarning	setting=%d
+SetWhiteBalanceGain	hCamera=%08xh, rGain=%d, bGain=%d
+Shoot	pImageCnt = 0x%04x, pAfStatus = 0x%04x
+ShootS1	pAfStatus = 0x%04x
+ShootS2	pImageCnt = 0x%04x
+ShootS2toS0	
+StartBulb	pAfStatus=0x%08X
+StopBulb	pImageCnt = 0x%04x
+WriteDeviceName	deviceName=%s
+WriteImage	hCamera=%08xh, pData=0x%08x, dataSize=%d
+WriteImageInfo	

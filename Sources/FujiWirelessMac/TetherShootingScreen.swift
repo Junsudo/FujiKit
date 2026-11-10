@@ -382,6 +382,7 @@ struct TetherTopBar: View {
             Button("Show This Grid on the Camera") { tether.sendGridToCamera() }
             Divider()
             Button("Overlay from File…") { tether.chooseOverlayFile() }
+            Button("Overlay the Latest Shot") { tether.overlayLatestShot() }
             if tether.overlayImage != nil {
                 Divider()
                 Picker("Overlay", selection: $tether.ghostOpacity) {

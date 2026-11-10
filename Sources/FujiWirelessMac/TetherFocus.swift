@@ -534,4 +534,12 @@ extension TetherSession {
         }
         updatePollState()
     }
+
+    /// Stops from middle grey where the liveview was option-clicked, from the
+    /// frame as the camera sent it. A second option-click there clears it.
+    func meterSpot(x: Double, y: Double) {
+        if let s = spotReading, abs(s.x - x) < 0.02, abs(s.y - y) < 0.02 { spotReading = nil; return }
+        guard let image = live.source ?? live.image, let stops = TetherFalseColor.stops(in: image, x: x, y: y) else { return }
+        spotReading = (x, y, stops)
+    }
 }
