@@ -520,6 +520,23 @@ do {
 
 
 if failures == 0 {
+// D212 as a change list: u16 count, then (u16 code, u32 value), little-endian.
+do {
+    let bytes: [UInt8] = [2, 0, 0x0D, 0x50, 0x10, 0, 0, 0, 0x12, 0xD2, 1, 2, 0, 0] + [UInt8](repeating: 0, count: 10)
+    let list = XSDKCamera.changeList(bytes)
+    check("change list reads two entries", list?.count == 2, true)
+    check("change list first code 0x500D = 16", list?.first.map { $0.code == 0x500D && $0.value == 16 } == true, true)
+    check("change list second value 0x201", list?.last?.value == 0x201, true)
+    check("change list refuses a count past the buffer", XSDKCamera.changeList([200, 0, 1, 2]) == nil, true)
+}
+
+// Focus metres from the indicator scale (MOD 0.2 m, linear in 1/distance).
+check("focus metres at MOD", FujiFocusDistance.label(0), "0.20 m")
+check("focus metres at half the scale", FujiFocusDistance.label(0.5), "0.40 m")
+check("focus metres at 0.9", FujiFocusDistance.label(0.9), "2.0 m")
+check("focus metres at 0.99", FujiFocusDistance.label(0.99), "20 m")
+check("focus metres at infinity", FujiFocusDistance.label(1), "∞")
+
     print("\n=== all unit tests PASSED ===")
     exit(0)
 } else {

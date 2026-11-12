@@ -18,6 +18,7 @@ targets:
         UILaunchScreen: {}
         NSCameraUsageDescription: Talks to the camera on the cable.
         NSLocalNetworkUsageDescription: Finds the camera on this network.
+        NSPhotoLibraryUsageDescription: Reads pictures from the camera on the cable.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.junsu.fujisdkprobe

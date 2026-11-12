@@ -1,6 +1,9 @@
 # fuji-cli. Reads only: every G and C code of the model's table (Tools/sdk),
-# then every PTP property the camera answers for. Nothing is written.
+# then every PTP property the camera answers for, then the custom banks C1 to C7
+# (D18C picks the slot and is put back; nothing else is written).
 priority 2
 probeall
 ptpscan
+banks all
+changes 10
 priority 1

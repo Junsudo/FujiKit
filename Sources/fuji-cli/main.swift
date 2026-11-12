@@ -429,6 +429,58 @@ func runScript(_ cam: XSDKCamera, path: String) {
                     do { say("  \(r[0]) \(r[1]) \(r[2]) = \(try cam.probe(code: Int(r[0].dropFirst(2), radix: 16)!, sig: r[2], inputs: inputs).joined(separator: " "))") }
                     catch { say("  \(r[0]) \(r[1]) \(r[2]): \(error)") }
                 }
+            case "changes":
+                // D212, the list of properties that changed since it was last
+                // read (libgphoto2's layout; X70's Wi-Fi remote fills it from 22
+                // properties). If the GFX100RF answers it here, one read could
+                // replace polling each setting. Reads only.
+                guard let caps = cam.ptpPropertyFull(0xD212) else { say("changes: D212 not answered"); break }
+                say(String(format: "changes: D212 type 0x%X form %d", caps.type, caps.form))
+                let end = Date().addingTimeInterval(Double(w.count > 1 ? Int(w[1]) ?? 10 : 10))
+                var reads = 0, lists = 0
+                while Date() < end {
+                    guard let b = cam.ptpBytes(0xD212, type: caps.type) else { say("  read failed"); break }
+                    reads += 1
+                    if reads == 1 { say("  first bytes: " + b.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " ")) }
+                    if let list = XSDKCamera.changeList(b), !list.isEmpty {
+                        lists += 1
+                        say("  " + list.map { String(format: "0x%04X=%d", $0.code, $0.value) }.joined(separator: ", "))
+                    }
+                    usleep(200_000)
+                }
+                say("changes: \(reads) reads, \(lists) with entries")
+            case "banks":
+                // The custom setting banks C1 to C7 as fujicli (X-T5) and FilmKit
+                // (X100VI) have them: D18C picks the slot, D18D is its name, D18E
+                // to D1A5 its contents. Both ran in USB RAW CONV./BACKUP RESTORE,
+                // not tether mode. Reads only; D18C is put back.
+                let names: [Int: String] = [0xD18C: "slot", 0xD18D: "name", 0xD18E: "image size", 0xD18F: "image quality",
+                    0xD190: "dynamic range", 0xD191: "D-range priority", 0xD192: "film simulation", 0xD193: "mono warm/cool",
+                    0xD194: "mono magenta/green", 0xD195: "grain", 0xD196: "color chrome", 0xD197: "color chrome blue",
+                    0xD198: "smooth skin", 0xD199: "white balance", 0xD19A: "WB shift red", 0xD19B: "WB shift blue",
+                    0xD19C: "WB kelvin", 0xD19D: "highlight", 0xD19E: "shadow", 0xD19F: "color", 0xD1A0: "sharpness",
+                    0xD1A1: "high ISO NR (FilmKit: 0x8000, read-only)", 0xD1A2: "clarity",
+                    0xD1A3: "lens modulation (fujicli) or long exposure NR (FilmKit)", 0xD1A4: "color space", 0xD1A5: "? (FilmKit: 7)"]
+                func dump() {
+                    for code in names.keys.sorted() {
+                        guard let p = cam.ptpPropertyFull(code) else { say(String(format: "  0x%04X %@: no", code, names[code]!)); continue }
+                        let shown = p.text.map { "\"\($0)\"" } ?? (p.value.map(String.init) ?? "-")
+                        say(String(format: "  0x%04X %@ = %@  (type 0x%X form %d, %d options%@)", code, names[code]!, shown, p.type, p.form,
+                                   p.options.count, p.options.isEmpty ? "" : ": " + p.options.prefix(24).map(String.init).joined(separator: " ")))
+                    }
+                }
+                guard let slot = cam.ptpPropertyFull(0xD18C), let start = slot.value else { say("banks: D18C not answered"); dump(); break }
+                say("banks: slot now \(start), offered \(slot.options)")
+                let slots = w.count > 1 && w[1] == "all" ? (slot.options.isEmpty ? Array(1...7) : slot.options) : [start]
+                for n in slots {
+                    if n != start {
+                        do { try cam.setPTPProperty(0xD18C, type: slot.type, to: n) } catch { say("  slot \(n): \(error)"); continue }
+                        usleep(200_000)
+                    }
+                    say("slot \(n):")
+                    dump()
+                }
+                if slots != [start] { try? cam.setPTPProperty(0xD18C, type: slot.type, to: start); say("slot back to \(start)") }
             case "ptpscan", "ptpwatch":
                 // Every PTP property the camera answers for, then (watch) which ones move.
                 var found: [Int: Int?] = [:]
@@ -439,6 +491,19 @@ func runScript(_ cam: XSDKCamera, path: String) {
                     }
                 }
                 say("ptp properties: \(found.count)")
+                // Against a 286-code property array read out of the GFX100RF
+                // 1.13 firmware's data section (Tools/sdk/gfx100rf_firmware_ptp.txt).
+                // Whether that array is this mode's GetDeviceInfo set is not
+                // confirmed, so read the diff as a lead, not a verdict.
+                let firmware286 = FujiTetherSupport.gfx100rfFirmwareProps
+                if !firmware286.isEmpty {
+                    let present = Set(found.keys)
+                    let missing = firmware286.subtracting(present).sorted()
+                    let extra = present.subtracting(firmware286).sorted()
+                    say("vs firmware 286-array: \(present.intersection(firmware286).count)/\(firmware286.count) present")
+                    if !missing.isEmpty { say("  in the 286-array but silent here: " + missing.map { String(format: "0x%04X", $0) }.joined(separator: " ")) }
+                    if !extra.isEmpty { say("  present but not in the 286-array: " + extra.map { String(format: "0x%04X", $0) }.joined(separator: " ")) }
+                }
                 if w[0] == "ptpwatch" {
                     let end = Date().addingTimeInterval(Double(w.count > 1 ? Int(w[1]) ?? 20 : 20))
                     var last = found
@@ -500,6 +565,21 @@ func runScript(_ cam: XSDKCamera, path: String) {
                 usleep(UInt32(w[1])! * 1_000_000)
                 try cam.endBulb()
                 say("bulb closed")
+            case "dist":
+                // SDK_FocusPosToDistance across the lens's pulse range, beside the indicator.
+                // zoomPos must be 1...54 (CheckParameter); find which indexes answer.
+                for z in 1...54 {
+                    if let r = XSDKCamera.focusDistance(pulse: 1000, zoom: z), r.rc == 0 {
+                        say(String(format: "zoom %2d pulse 1000 -> num %ld den %ld%@", z, r.num, r.den,
+                                   r.den != 0 ? String(format: " (= %.4f)", Double(r.num) / Double(r.den)) : ""))
+                    }
+                }
+                let zoom = w.count > 1 ? Int(w[1]) ?? 1 : 1
+                for p in stride(from: 1460, through: 480, by: -60) {
+                    guard let r = XSDKCamera.focusDistance(pulse: p, zoom: zoom) else { say("SDK_FocusPosToDistance not found"); break }
+                    say(String(format: "pulse %4d -> rc %ld num %ld den %ld%@", p, r.rc, r.num, r.den,
+                               r.den != 0 ? String(format: "  (= %.4f)", Double(r.num) / Double(r.den)) : ""))
+                }
             case "pos":
                 say("pos \(try cam.focusPosition()) range \(String(describing: cam.focusRange())) scale \(String(describing: cam.focusScale()))")
             case "focus":

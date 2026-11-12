@@ -202,24 +202,41 @@ struct TetherFocusPill: View {
             Text("MOD").font(.system(size: 9, weight: .semibold)).foregroundStyle(TetherTheme.text3)
             GeometryReader { geo in
                 let w = geo.size.width
+                // Drawn like a lens's MF distance scale: one track from MOD (0) to
+                // infinity (1), quarter ticks, the camera's depth of field as a
+                // thick bar on the track, focus as a needle across it. Every mark
+                // uses the same mapping. The depth of field is narrow on this
+                // scale (about 2% at f/4, measured), so the bar never goes below 6 pt.
+                let x = { (v: Double) in min(w, max(0, v * w)) }
                 ZStack(alignment: .leading) {
-                    Capsule().fill(TetherTheme.control).frame(height: 3)
-                    if let scale = tether.focusScale {
-                        // What is sharp, then where focus sits.
-                        Capsule().fill(TetherTheme.accent.opacity(0.4))
-                            .frame(width: max(4, (scale.far - scale.near) * w), height: 7)
-                            .offset(x: scale.near * w)
+                    Capsule().fill(TetherTheme.control).frame(height: 4)
+                    ForEach([0.0, 0.25, 0.5, 0.75, 1.0], id: \.self) { t in
+                        Rectangle().fill(TetherTheme.text3.opacity(0.7)).frame(width: 1, height: t == 0 || t == 1 ? 10 : 6)
+                            .offset(x: x(t) - 0.5, y: 9)
+                    }
+                    if let scale = tether.focusScale, scale.far > scale.near {
+                        let near = x(scale.near), far = x(scale.far)
+                        let width = max(6, far - near)
+                        let left = min(max(0, (near + far) / 2 - width / 2), w - width)
+                        Capsule().fill(TetherTheme.accent).frame(width: width, height: 8).offset(x: left)
                     }
                     if let saved = tether.starScale {
-                        Rectangle().fill(TetherTheme.text2).frame(width: 1.5, height: 11)
-                            .offset(x: saved * (w - 2))
+                        Rectangle().fill(TetherTheme.text2).frame(width: 1.5, height: 14)
+                            .offset(x: x(saved) - 0.75)
                             .help("Saved star focus")
                     }
                     if let at = dragging ?? tether.focusScale?.current {
-                        Circle().fill(TetherTheme.accent).frame(width: 11, height: 11)
-                            .offset(x: at * (w - 11))
+                        VStack(spacing: 0) {
+                            Triangle().fill(TetherTheme.text).frame(width: 8, height: 5)
+                            Rectangle().fill(TetherTheme.text).frame(width: 2, height: 18)
+                        }
+                        .offset(x: x(at) - 4, y: -2)
                     }
                 }
+                .help(tether.focusScale.map { s in
+                    "Focus ≈ \(FujiFocusDistance.label(s.current)), in focus ≈ \(FujiFocusDistance.label(s.near)) to \(FujiFocusDistance.label(s.far)). "
+                        + "Estimated from the camera's own scale (linear in 1/distance, MOD 0.2 m)."
+                } ?? "")
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
                 // Drag anywhere along the scale: the lens goes there.
@@ -231,9 +248,22 @@ struct TetherFocusPill: View {
                     }
                     .onEnded { _ in dragging = nil })
             }
-            .frame(width: 200)
-            .padding(.horizontal, 4)
+            .frame(width: 440, height: 30)
+            .padding(.horizontal, 6)
             Text("∞").font(.system(size: 12, weight: .semibold)).foregroundStyle(TetherTheme.text3)
+            // Distance and depth of field in metres (estimate, see FujiFocusDistance).
+            VStack(alignment: .leading, spacing: 1) {
+                let s = tether.focusScale
+                let at = dragging ?? s?.current
+                Text(at.map { "≈ " + FujiFocusDistance.label($0) } ?? "–")
+                    .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(TetherTheme.text)
+                Text(s.map { FujiFocusDistance.label($0.near) + " – " + FujiFocusDistance.label($0.far) } ?? " ")
+                    .font(.system(size: 10, weight: .medium)).monospacedDigit()
+                    .foregroundStyle(TetherTheme.accent)
+            }
+            .frame(width: 104, alignment: .leading)
+            .padding(.leading, 8)
             TetherHoldButton(symbol: "chevron.right", help: "Farther, smallest step (]); hold to drive slowly",
                              tap: { tether.nudgeFocus(steps: -1) }, hold: { tether.startFocusDrive(nearer: false, fast: false) },
                              release: { tether.stopFocusDrive() })
@@ -352,5 +382,12 @@ struct TetherMeterReadout: View {
     @ObservedObject var pulse: TetherPulse
     var body: some View {
         if let stops = pulse.meter { TetherMeterTape(stops: stops, peak: pulse.meterPeak) }
+    }
+}
+
+/// A small downward-pointing marker for the focus needle.
+struct Triangle: Shape {
+    func path(in r: CGRect) -> Path {
+        Path { p in p.move(to: CGPoint(x: r.minX, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.minY)); p.addLine(to: CGPoint(x: r.midX, y: r.maxY)); p.closeSubpath() }
     }
 }

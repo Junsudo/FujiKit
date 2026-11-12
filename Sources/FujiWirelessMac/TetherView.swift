@@ -704,7 +704,7 @@ extension TetherSession {
         s.shutterCount = 18342
         s.focusRange = (0, 4000, 4)
         s.focusPosition = 1500
-        s.focusScale = XSDKCamera.FocusScale(current: 0.46, near: 0.40, far: 0.55)
+        s.focusScale = XSDKCamera.FocusScale(current: 0.46, near: 0.45, far: 0.47)  // measured width: about 2% of the scale
         s.faces = [XSDKCamera.Face(x: 0.40, y: 0.42, width: 0.07, height: 0.11, isEye: false, isSelected: true)]
         s.afState = .locked
         let fixed: [String: (Int, [Int])] = [

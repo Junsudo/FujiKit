@@ -457,6 +457,15 @@ public final class XSDKCamera: @unchecked Sendable {
         return FocusScale(current: Double(out[0]) / 1024, near: Double(out[1]) / 1024, far: Double(out[2]) / 1024)
     }
 
+    /// The model module's own pulse-to-distance conversion (SDK_FocusPosToDistance,
+    /// exported but in no API table, no camera handle). Returns the numerator and
+    /// denominator it reports for a focus pulse, or nil when unavailable.
+    public static func focusDistance(pulse: Int, zoom: Int = 0) -> (num: Int, den: Int, rc: Int)? {
+        var num = 0, den = 0
+        let rc = fx_focus_distance(pulse, zoom, &num, &den)
+        return rc == -2 ? nil : (num, den, rc)
+    }
+
     public func focusPosition() throws -> Int { try getProp(0x2208) }
     public func setFocusPosition(_ v: Int) throws { try setProp(0x2207, v) }
 
@@ -669,7 +678,10 @@ public final class XSDKCamera: @unchecked Sendable {
     /// The names of custom banks C1 to C7 (EDIT/SAVE CUSTOM SETTING). In no
     /// SDK header; the movie twins are in the manual (4.2.17.115).
     public func customName(_ slot: Int) -> String? {
-        var text = [CChar](repeating: 0, count: 256)
+        // The SDK clears far more than the 254-character name before reading it
+        // (getDevicePropValue memsets its full property buffer): 256 bytes here
+        // overran the heap and crashed the app later. Give it 64 KB.
+        var text = [CChar](repeating: 0, count: 65536)
         guard (try? call("GetCustomName") { fx_custom_name_get($0, slot, &text) }) != nil else { return nil }
         return String(cString: text)
     }
@@ -694,7 +706,9 @@ public final class XSDKCamera: @unchecked Sendable {
         var n = [0, 0, 0]
         guard (try? call("CapFunctionLockCategory") { h in n.withUnsafeMutableBufferPointer { fx_lockcat_cap(h, $0.baseAddress, nil, nil, nil) } }) != nil,
               n.allSatisfy({ (0...64).contains($0) }) else { return [[], [], []] }
-        var a = [Int](repeating: 0, count: max(n[0], 1)), b = [Int](repeating: 0, count: max(n[1], 1)), c = [Int](repeating: 0, count: max(n[2], 1))
+        // Room well past the counts: the SDK fills fixed-size lists, as it overran
+        // the custom-name buffer.
+        var a = [Int](repeating: 0, count: 4096), b = [Int](repeating: 0, count: 4096), c = [Int](repeating: 0, count: 4096)
         _ = try? call("CapFunctionLockCategory") { h in
             n.withUnsafeMutableBufferPointer { np in a.withUnsafeMutableBufferPointer { ap in b.withUnsafeMutableBufferPointer { bp in
                 c.withUnsafeMutableBufferPointer { cp in fx_lockcat_cap(h, np.baseAddress, ap.baseAddress, bp.baseAddress, cp.baseAddress) } } } }
@@ -756,15 +770,56 @@ public final class XSDKCamera: @unchecked Sendable {
     /// The camera's own PTP property: its type, the values it offers, and the
     /// value now. Nil where the camera does not have it.
     public func ptpProperty(_ code: Int) -> (type: Int, form: Int, options: [Int], value: Int?)? {
+        guard let p = ptpPropertyFull(code) else { return nil }
+        return (p.type, p.form, p.options, p.value)
+    }
+
+    /// The same, with a string where the camera answers one (the SDK's trace
+    /// prints `*pValue=%s` for those). Read into 1 KB, not into one integer.
+    /// The type is the SDK's eDataType; 0xFFFF as PTP's string is a guess.
+    public func ptpPropertyFull(_ code: Int) -> (type: Int, form: Int, options: [Int], value: Int?, text: String?)? {
         var type = 0, form = 0, count = 0
         guard (try? call("GetPropertyCaps") { fx_ptp_caps($0, code, &type, &form, &count, nil) }) != nil else { return nil }
-        var options = [Int](repeating: 0, count: max(0, min(count, 1024)))
+        var options = [Int](repeating: 0, count: max(4096, min(count, 65536)))
         if !options.isEmpty {
             _ = try? call("GetPropertyCaps") { h in options.withUnsafeMutableBufferPointer { fx_ptp_caps(h, code, &type, &form, &count, $0.baseAddress) } }
         }
-        var value = 0
-        let got = (try? call("GetPropertyValue") { fx_ptp_get($0, code, type, &value) }) != nil
-        return (type, form, options, got ? value : nil)
+        var buffer = [UInt8](repeating: 0, count: 65536)  // getDevicePropValue memsets past small buffers
+        let got = (try? call("GetPropertyValue") { h in buffer.withUnsafeMutableBytes { fx_ptp_get(h, code, type, $0.baseAddress) } }) != nil
+        guard got else { return (type, form, Array(options.prefix(max(0, min(count, options.count)))), nil, nil) }
+        let value = buffer.withUnsafeBytes { $0.load(as: Int.self) }
+        var text: String? = nil
+        if type == 0xFFFF {
+            text = String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return (type, form, Array(options.prefix(max(0, min(count, options.count)))), value, text)
+    }
+
+    /// The raw bytes a PTP property reads as (up to 1 KB), for lists such as
+    /// D212, the properties that changed: u16 count, then (u16 code, u32 value).
+    public func ptpBytes(_ code: Int, type: Int) -> [UInt8]? {
+        var buffer = [UInt8](repeating: 0, count: 65536)  // getDevicePropValue memsets past small buffers
+        let got = (try? call("GetPropertyValue") { h in buffer.withUnsafeMutableBytes { fx_ptp_get(h, code, type, $0.baseAddress) } }) != nil
+        return got ? buffer : nil
+    }
+
+    /// D212 read as a change list, where the camera answers it that way.
+    public static func changeList(_ bytes: [UInt8]) -> [(code: Int, value: Int)]? {
+        guard bytes.count >= 2 else { return nil }
+        let count = Int(bytes[0]) | Int(bytes[1]) << 8
+        guard count <= (bytes.count - 2) / 6 else { return nil }
+        return (0..<count).map { i in
+            let o = 2 + i * 6
+            let code = Int(bytes[o]) | Int(bytes[o + 1]) << 8
+            let value = Int(bytes[o + 2]) | Int(bytes[o + 3]) << 8 | Int(bytes[o + 4]) << 16 | Int(bytes[o + 5]) << 24
+            return (code, value)
+        }
+    }
+
+    /// Writes a camera PTP property by code. Integers only.
+    public func setPTPProperty(_ code: Int, type: Int, to value: Int) throws {
+        var v = value
+        try call(String(format: "SetPropertyValue 0x%04X", code)) { fx_ptp_set($0, code, type, &v) }
     }
 
     /// Any ReleaseEx mode, for probing from the command line. Returns AF status.

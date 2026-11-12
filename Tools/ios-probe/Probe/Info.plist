@@ -22,6 +22,8 @@
 	<string>Talks to the camera on the cable.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Finds the camera on this network.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Reads pictures from the camera on the cable.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 </dict>

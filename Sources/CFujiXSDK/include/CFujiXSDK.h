@@ -197,6 +197,8 @@ long fx_time_diff_cap(void *handle, long *nh, long *nm, long *hours, long *minut
 long fx_prop_any(int kind, void *handle, long code, long n, long *args);
 long fx_ptp_get(void *handle, long code, long type, void *value);
 long fx_ptp_caps(void *handle, long code, long *type, long *valueType, long *count, void *values);
+long fx_ptp_set(void *handle, long code, long type, void *value);
+long fx_focus_distance(long pulse, long zoom, long *num, long *den);
 
 long fx_lockcat_cap(void *handle, long n[3], long *l1, long *l2, long *l3);
 long fx_lockcat_get(void *handle, long out[3]);

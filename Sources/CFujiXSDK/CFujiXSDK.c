@@ -1,3 +1,5 @@
+#include <mach-o/dyld.h>
+#include <stdlib.h>
 #include "CFujiXSDK.h"
 #include <dlfcn.h>
 #include <stdio.h>
@@ -326,6 +328,12 @@ long fx_ptp_caps(void *h, long code, long *type, long *valueType, long *count, v
     if (!f) f = (long (*)(void *, long, long *, long *, long *, void *))dlsym(lib, "XSDK_GetPropertyCaps");
     return f ? f(h, code, type, valueType, count, values) : -1;
 }
+// (hCamera, nPropertyCode, eDataType, pValue), from the SDK's trace string.
+long fx_ptp_set(void *h, long code, long type, void *value) {
+    static long (*f)(void *, long, long, void *);
+    if (!f) f = (long (*)(void *, long, long, void *))dlsym(lib, "XSDK_SetPropertyValue");
+    return f ? f(h, code, type, value) : -1;
+}
 // LOCK > FUNCTION SELECTION: three bitmaps (SDK manual 4.2.10.39-41).
 long fx_lockcat_cap(void *h, long n[3], long *l1, long *l2, long *l3) { return p_cap(h, 0x4078L, 6L, &n[0], &n[1], &n[2], l1, l2, l3); }
 long fx_lockcat_get(void *h, long out[3]) { return p_get(h, 0x4042L, 3L, &out[0], &out[1], &out[2]); }
@@ -337,16 +345,46 @@ long fx_custom_name_get(void *h, long slot, char *out) { return p_get(h, 0x2199L
 long fx_custom_name_set(void *h, long slot, const char *name) { return p_set(h, 0x2198L, 2L, slot, name); }
 #pragma pack(push, 1)
 typedef struct { long defaultISO, maxISO, minShutter; char name[32]; } fx_isoauto_t;
+// The SDK may clear more than the struct before filling it (it did for custom
+// names), so hand it a large zeroed buffer with the struct at the front.
+typedef union { fx_isoauto_t s; char room[65536]; } fx_isoauto_room;
 #pragma pack(pop)
 long fx_isoauto_get(void *h, long n, long out[3]) {
-    fx_isoauto_t s; memset(&s, 0, sizeof s);
-    long rc = p_get(h, 0x2012L, 2L, n, &s);
-    out[0] = s.defaultISO; out[1] = s.maxISO; out[2] = s.minShutter;
+    fx_isoauto_room *r = calloc(1, sizeof *r);
+    if (!r) return -1;
+    long rc = p_get(h, 0x2012L, 2L, n, &r->s);
+    out[0] = r->s.defaultISO; out[1] = r->s.maxISO; out[2] = r->s.minShutter;
+    free(r);
     return rc;
 }
 long fx_isoauto_set(void *h, long n, long base, long max, long minShutter) {
-    fx_isoauto_t s; memset(&s, 0, sizeof s);
-    if (p_get(h, 0x2012L, 2L, n, &s) != 0) memset(&s, 0, sizeof s);   // keeps the reserved name
-    s.defaultISO = base; s.maxISO = max; s.minShutter = minShutter;
-    return p_set(h, 0x2011L, 2L, n, &s);
+    fx_isoauto_room *r = calloc(1, sizeof *r);
+    if (!r) return -1;
+    if (p_get(h, 0x2012L, 2L, n, &r->s) != 0) memset(r, 0, sizeof *r);   // keeps the reserved name
+    r->s.defaultISO = base; r->s.maxISO = max; r->s.minShutter = minShutter;
+    long rc = p_set(h, 0x2011L, 2L, n, &r->s);
+    free(r);
+    return rc;
+}
+
+// SDK_FocusPosToDistance(int pulse, int zoomPos, int *num, int *den): exported by
+// the model module (FF0021API) but in no API table; no camera handle. It runs
+// internal command 0x4110 against the module's own pulse-to-distance table.
+long fx_focus_distance(long pulse, long zoom, long *num, long *den) {
+    static long (*f)(int, int, int *, int *);
+    if (!f) {
+        // The model bundle is loaded RTLD_LOCAL by XAPI: find it among the loaded
+        // images and take its own handle, then look the symbol up there.
+        for (uint32_t i = 0; i < _dyld_image_count() && !f; i++) {
+            const char *name = _dyld_get_image_name(i);
+            if (!name || !strstr(name, "API.bundle/Contents/MacOS/FF")) continue;
+            void *h = dlopen(name, RTLD_NOW | RTLD_NOLOAD);
+            if (h) f = (long (*)(int, int, int *, int *))dlsym(h, "SDK_FocusPosToDistance");
+        }
+    }
+    if (!f) return -2;
+    int n = 0, d = 0;
+    long rc = f((int)pulse, (int)zoom, &n, &d);
+    *num = n; *den = d;
+    return rc;
 }
