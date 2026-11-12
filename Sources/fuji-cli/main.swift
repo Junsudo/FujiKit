@@ -565,6 +565,17 @@ func runScript(_ cam: XSDKCamera, path: String) {
                 usleep(UInt32(w[1])! * 1_000_000)
                 try cam.endBulb()
                 say("bulb closed")
+            case "ptpget":
+                // ptpget CODE TYPE...: XSDK_GetPropertyValue with the data type given
+                // rather than taken from GetPropertyCaps (which reports 0 for some).
+                let code = Int(w[1].replacingOccurrences(of: "0x", with: ""), radix: 16) ?? 0
+                for t in w.dropFirst(2) {
+                    let type = Int(t.replacingOccurrences(of: "0x", with: ""), radix: 16) ?? 0
+                    if let b = cam.ptpBytes(code, type: type) {
+                        let used = (b.lastIndex { $0 != 0 } ?? -1) + 1
+                        say(String(format: "  0x%04X type 0x%X ok: %@", code, type, b.prefix(max(used, 4)).prefix(48).map { String(format: "%02x", $0) }.joined(separator: " ")))
+                    } else { say(String(format: "  0x%04X type 0x%X: refused", code, type)) }
+                }
             case "dist":
                 // SDK_FocusPosToDistance across the lens's pulse range, beside the indicator.
                 // zoomPos must be 1...54 (CheckParameter); find which indexes answer.
