@@ -286,7 +286,6 @@ struct TetherDial: View {
     let select: () -> Void
     let step: (Int) -> Void
     let pick: (Int) -> Void
-    @State private var scrolled = 0.0
     @State private var hovering = false
     @State private var showList = false
 
@@ -302,13 +301,9 @@ struct TetherDial: View {
         } label: { face }
             .buttonStyle(.plain)
             .onHover { hovering = $0 }
-            .background(ScrollListener { delta in
-                scrolled += delta
-                if abs(scrolled) >= 12 {
-                    step(scrolled > 0 ? 1 : -1)
-                    scrolled = 0
-                }
-            })
+            // A wheel notch is one step, a trackpad gets there over a few
+            // points; up is +1, as the arrow keys have it.
+            .background(TetherFocusWheel(isActive: canChange, detented: true) { step(-$0) })
             .popover(isPresented: $showList, arrowEdge: .top) { list }
             .help(help)
     }

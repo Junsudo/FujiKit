@@ -57,9 +57,14 @@ struct TetherKeys: NSViewRepresentable {
     }
 }
 
-/// The scroll wheel over the picture turns the focus ring.
+/// The scroll wheel over a view: over the picture it turns the focus ring,
+/// over an exposure dial it steps the value. A local monitor, so it works
+/// under SwiftUI buttons, which would otherwise take the event.
 struct TetherFocusWheel: NSViewRepresentable {
     let isActive: Bool
+    /// For a dial: one step per event at most and no momentum, so a fling on
+    /// a trackpad does not run through five stops.
+    var detented = false
     let turn: (Int) -> Void
 
     final class Coordinator {
@@ -67,6 +72,7 @@ struct TetherFocusWheel: NSViewRepresentable {
         var turn: (Int) -> Void
         var monitor: Any?
         var travel = 0.0
+        var detented = false
         init(turn: @escaping (Int) -> Void) { self.turn = turn }
     }
 
@@ -80,11 +86,22 @@ struct TetherFocusWheel: NSViewRepresentable {
         let view = PassThrough()
         let coordinator = context.coordinator
         coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak view] event in
-            guard let view, event.window === view.window, coordinator.isActive,
-                  view.bounds.contains(view.convert(event.locationInWindow, from: nil)) else { return event }
-            // A wheel notch is a step; a trackpad gets there over a few points.
-            coordinator.travel += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 8 : event.scrollingDeltaY
-            let steps = Int(coordinator.travel)
+            guard let view, let window = view.window, coordinator.isActive else { return event }
+            // An event made in code has no window and carries a screen point.
+            let inWindow: NSPoint
+            if event.window === window { inWindow = event.locationInWindow }
+            else if event.window == nil,
+                    NSWindow.windowNumber(at: event.locationInWindow, belowWindowWithWindowNumber: 0) == window.windowNumber {
+                inWindow = window.convertPoint(fromScreen: event.locationInWindow)
+            } else { return event }
+            guard view.bounds.contains(view.convert(inWindow, from: nil)) else { return event }
+            if coordinator.detented, !event.momentumPhase.isEmpty { return nil }
+            // A wheel notch is a step; a trackpad gets there over a few points
+            // (more of them for a dial, where each step is a stop or a third).
+            let precise = coordinator.detented ? 14.0 : 8.0
+            coordinator.travel += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / precise : event.scrollingDeltaY
+            var steps = Int(coordinator.travel)
+            if coordinator.detented, steps != 0 { steps = steps > 0 ? 1 : -1; coordinator.travel = Double(steps) }
             if steps != 0 {
                 coordinator.travel -= Double(steps)
                 coordinator.turn(-steps)
@@ -96,6 +113,7 @@ struct TetherFocusWheel: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.isActive = isActive
+        context.coordinator.detented = detented
         context.coordinator.turn = turn
     }
 

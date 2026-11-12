@@ -28,6 +28,21 @@ enum TetherRender {
             chrome(shot: shot, photo: photo, size: size)
             return
         }
+        // The picture aids on a real photo, as the pump would draw them.
+        if let cg = photo?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            func save(_ image: CGImage?, _ name: String) {
+                guard let image else { return }
+                try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
+                    .write(to: dir.appendingPathComponent("aid-\(name).png"))
+            }
+            save(ProcessedLiveview.applyEffects(cg, zebra: false, peaking: false, falseColor: true), "falsecolor")
+            save(ProcessedLiveview.applyEffects(cg, zebra: false, peaking: false, mono: true), "mono")
+            save(ProcessedLiveview.turned(cg, quarters: 1), "turned")
+            if let p = TetherFalseColor.patch(in: cg, x: 0.5, y: 0.5), p.r > 0, p.b > 0 {
+                save(ProcessedLiveview.applyEffects(cg, zebra: false, peaking: false, gain: (p.g / p.r, p.g / p.b)), "neutral")
+                print("centre patch", p, "stops", TetherFalseColor.stops(in: cg, x: 0.5, y: 0.5) ?? 0)
+            }
+        }
         for scene in TetherDemoScene.allCases {
             let host = NSHostingView(rootView: TetherRoot(tether: .demo(scene, photo: photo)))
             let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -9000, y: -9000), size: size),
@@ -86,6 +101,10 @@ enum TetherRender {
         task.arguments = ["-x", "-o", "-l", "\(window.windowNumber)", shot]
         try? task.run()
         task.waitUntilExit()
+        tracing = true
+        wheel(window, session, size: size)
+        tracing = false
+        astroTab(window, session, shot: shot)
         keys(window, session)
         search(window, size: size, shot: shot)
         extras(session, shot: shot)
@@ -102,6 +121,69 @@ enum TetherRender {
             print("shortcut sheet shown:", false)
         }
         window.orderOut(nil)
+    }
+
+    /// Real wheel events over the exposure dials step their values; over the
+    /// picture they do not.
+    static var stepped: [(String, Int)] = []
+    static var tracing = false
+    private static func wheel(_ window: NSWindow, _ session: TetherSession, size: CGSize) {
+        var probe = true
+        window.orderFrontRegardless()
+        pump(0.3)
+        func scroll(at point: CGPoint, lines: Int32) {
+            guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0) else { return }
+            let screen = window.convertPoint(toScreen: point)
+            let height = NSScreen.screens.first?.frame.height ?? 0
+            cg.location = CGPoint(x: screen.x, y: height - screen.y)
+            cg.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
+            cg.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowNumber))
+            if let e = NSEvent(cgEvent: cg) { NSApplication.shared.sendEvent(e) }
+            if probe { probe = false }
+        }
+        // Each dial carries its own wheel view; the liveview's is the big one.
+        func wheels(_ view: NSView) -> [NSView] {
+            (String(describing: type(of: view)).contains("PassThrough") ? [view] : []) + view.subviews.flatMap(wheels)
+        }
+        let frames = (window.contentView.map(wheels) ?? []).map { $0.convert($0.bounds, to: nil) }
+        let dials = frames.filter { $0.height < 100 && $0.width < 140 && $0.minY < 90 }.sorted { $0.minX < $1.minX }
+        print("dial wheels found:", dials.count, "shutter options:", session.controls["shutter"]?.options.count ?? 0, "blocked:", session.isBlocked)
+        for (i, frame) in dials.enumerated() {
+            stepped = []
+            scroll(at: CGPoint(x: frame.midX, y: frame.midY), lines: 1)
+            pump(0.2)
+            scroll(at: CGPoint(x: frame.midX, y: frame.midY), lines: -1)
+            pump(0.2)
+            print("wheel over dial \(i):", stepped.map { "\($0.0) \($0.1 > 0 ? "+" : "")\($0.1)" }.joined(separator: ", "))
+        }
+        stepped = []
+        scroll(at: CGPoint(x: 300, y: size.height / 2), lines: 1)
+        pump(0.2)
+        print("wheel over the picture stepped no dial:", stepped.isEmpty)
+    }
+
+    /// The Shoot | Astro switch, clicked where it is drawn: the Astro panel
+    /// takes the inspector's place, and a click back returns it.
+    private static func astroTab(_ window: NSWindow, _ session: TetherSession, shot: String) {
+        func find(_ view: NSView) -> NSSegmentedControl? {
+            if let s = view as? NSSegmentedControl, (0..<s.segmentCount).contains(where: { s.label(forSegment: $0) == "Astro" }) { return s }
+            for sub in view.subviews { if let s = find(sub) { return s } }
+            return nil
+        }
+        guard let root = window.contentView, let control = find(root) else { print("astro tab switch found:", false); return }
+        let frame = control.convert(control.bounds, to: nil)
+        let half = frame.width / CGFloat(control.segmentCount)
+        click(window, at: CGPoint(x: frame.minX + half * 1.5, y: frame.midY))
+        pump(0.6)
+        print("astro tab opened by a click:", session.tab == .astro)
+        let t = Process()
+        t.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        t.arguments = ["-x", "-o", "-l", "\(window.windowNumber)", shot.replacingOccurrences(of: ".png", with: "-astro.png")]
+        try? t.run()
+        t.waitUntilExit()
+        click(window, at: CGPoint(x: frame.minX + half * 0.5, y: frame.midY))
+        pump(0.4)
+        print("shoot tab back by a click:", session.tab == .shoot)
     }
 
     /// A QR card is read back, the client view opens.
@@ -130,9 +212,15 @@ enum TetherRender {
 
     /// Typing in the panel's search field leaves only matching settings.
     private static func search(_ window: NSWindow, size: CGSize, shot: String) {
-        // The field sits under the histogram at the top of the panel.
-        let point = CGPoint(x: size.width - 146, y: window.frame.height - 52 - 136 - 24)
-        click(window, at: point)
+        // Found where it is drawn, then clicked there.
+        func find(_ view: NSView) -> NSTextField? {
+            if let f = view as? NSTextField, f.isEditable, f.placeholderString?.hasPrefix("Search") == true { return f }
+            for sub in view.subviews { if let f = find(sub) { return f } }
+            return nil
+        }
+        guard let root = window.contentView, let field = find(root) else { print("search field found:", false); return }
+        let frame = field.convert(field.bounds, to: nil)
+        click(window, at: CGPoint(x: frame.midX, y: frame.midY))
         pump(0.3)
         for ch in "iso" {
             if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,

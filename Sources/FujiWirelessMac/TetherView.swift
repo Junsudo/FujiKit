@@ -119,7 +119,7 @@ struct TetherRun: Equatable {
 }
 
 enum TetherOverlay: String, CaseIterable, Identifiable {
-    case histogram, grid, center, peaking, zebra, shadowZebra, falseColor
+    case histogram, grid, center, peaking, zebra, shadowZebra, falseColor, mono, meter
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -130,6 +130,8 @@ enum TetherOverlay: String, CaseIterable, Identifiable {
         case .zebra: return "Highlight zebra"
         case .shadowZebra: return "Shadow zebra"
         case .falseColor: return "False color"
+        case .mono: return "Monochrome liveview"
+        case .meter: return "Exposure meter"
         }
     }
 }
@@ -162,8 +164,12 @@ enum TetherWorkMode: String, CaseIterable, Identifiable {
     var reviewsShots: Bool { self == .studio || self == .product }
 }
 
+enum TetherTab: String, CaseIterable { case shoot, astro }
+
 struct TetherEffects: Sendable {
-    var peaking = false, zebra = false, shadow = false, falseColor = false
+    var peaking = false, zebra = false, shadow = false, falseColor = false, mono = false
+    var turns = 0
+    var gain: (r: Double, b: Double)?
     var peakColor: CIColor?
     var peakHigh = false
 }
@@ -189,6 +195,9 @@ final class TetherLive {
 
 /// What follows the picture at a few updates a second.
 final class TetherPulse: ObservableObject {
+    /// The liveview's exposure in stops from middle grey, and its recent high.
+    @Published var meter: Double?
+    var meterPeak = 0.0, meterPeakAt = Date.distantPast
     @Published var fps = 0.0
     @Published var slowFrame: NSImage?
 }
@@ -247,6 +256,12 @@ final class TetherSession: ObservableObject {
             if newValue == nil || now.timeIntervalSince(slowFrameAt) > 0.25 {
                 slowFrameAt = now
                 pulse.slowFrame = live.source.map { NSImage(cgImage: $0, size: newValue?.size ?? .zero) } ?? newValue
+                if overlays.contains(.meter), let src = live.source ?? live.image,
+                   let stops = TetherMeter.stops(in: src, mode: controls["metering"]?.value ?? 3) {
+                    // The peak mark holds for two seconds, as on a level meter.
+                    if stops >= pulse.meterPeak || now.timeIntervalSince(pulse.meterPeakAt) > 2 { pulse.meterPeak = stops; pulse.meterPeakAt = now }
+                    pulse.meter = stops
+                } else if pulse.meter != nil { pulse.meter = nil }
                 // A spot reading follows the light, not the moment it was taken.
                 if let s = spotReading, let src = live.source ?? live.image,
                    let stops = TetherFalseColor.stops(in: src, x: s.x, y: s.y) { spotReading = (s.x, s.y, stops) }
@@ -274,6 +289,13 @@ final class TetherSession: ObservableObject {
     @Published var ghostShotID: UUID?
     /// The overlay is always the newest shot: onion skin for product and stop motion.
     @Published var ghostFollowsLatest = false
+    /// The liveview turned for a camera on its side, in quarter turns clockwise.
+    @Published var liveTurns: Int = UserDefaults.standard.integer(forKey: "tether.turns") {
+        didSet { UserDefaults.standard.set(liveTurns, forKey: "tether.turns"); refreshEffects() }
+    }
+    /// A neutral picked on the liveview with a control-click: for the screen
+    /// only, the camera's white balance stays as it is.
+    @Published var liveWB: (r: Double, b: Double)? { didSet { refreshEffects() } }
     /// Option-click on the liveview: where, and how bright against middle grey.
     @Published var spotReading: (x: Double, y: Double, stops: Double)?
     @Published var ghostOpacity = 0.4
@@ -323,6 +345,26 @@ final class TetherSession: ObservableObject {
     /// Night sky: manual focus at the remembered star position, the AF lamp
     /// off, a red window, and the star meter on.
     @Published var astro = false
+    /// The window's two sides: shooting, and planning and making a night's sky.
+    @Published var tab: TetherTab = .shoot
+    @Published var astroPlan: FujiAstroPlan = {
+        (UserDefaults.standard.data(forKey: "tether.astroPlan")).flatMap { try? JSONDecoder().decode(FujiAstroPlan.self, from: $0) }
+            ?? FujiAstroPlan()
+    }() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(astroPlan), forKey: "tether.astroPlan") }
+    }
+    /// The shots of the astro run, kept apart: lights and darks, RAW where there is one.
+    @Published var astroLights: [UUID] = []
+    @Published var astroDarks: [UUID] = []
+    var astroCollecting = false
+    /// Where the stack's scratch files go; nil picks an external drive with room.
+    @Published var scratchFolder: URL? = UserDefaults.standard.url(forKey: "tether.scratch") {
+        didSet { UserDefaults.standard.set(scratchFolder, forKey: "tether.scratch") }
+    }
+    /// Full resolution, or half each way (a quarter of the pixels and the scratch).
+    @Published var stackHalf = UserDefaults.standard.bool(forKey: "tether.stackHalf") {
+        didSet { UserDefaults.standard.set(stackHalf, forKey: "tether.stackHalf") }
+    }
     @Published var workMode: TetherWorkMode? {
         didSet { UserDefaults.standard.set(workMode?.rawValue, forKey: "tether.workMode") }
     }
@@ -357,6 +399,12 @@ final class TetherSession: ObservableObject {
     @Published var bulbSeconds: Int {
         didSet { UserDefaults.standard.set(bulbSeconds, forKey: "tether.bulb") }
     }
+    /// LOCK > FUNCTION SELECTION: what the body offers, and what is locked now.
+    @Published var lockOptions: [[Int]] = [[], [], []]
+    @Published var lockedItems: [Int] = [0, 0, 0]
+    /// Custom banks C1 to C7 by name, and ISO AUTO 1 to 3; empty when the body does not answer.
+    @Published var customNames: [String] = []
+    @Published var isoAutos: [[Int]] = []
     @Published var battery: Int?
     /// "charging", "on USB power" and the like, beside the percentage.
     @Published var batteryPower: String?
@@ -384,10 +432,13 @@ final class TetherSession: ObservableObject {
         didSet { UserDefaults.standard.set(autoReview, forKey: "tether.autoReview") }
     }
     @Published var saveFolder: URL
-    /// PC priority, so a dial on the body cannot veto what is set here. The
-    /// user turns it off, not on.
+    /// PC priority: what is set here wins over the body's dials, but DRIVE is
+    /// Single only and movie is out of reach. Off is camera priority, which the
+    /// SDK manual (1.7) says recent bodies need only: the dials win, every
+    /// drive mode and movie open. The user's choice, kept between sessions.
     @Published var lockCamera: Bool {
         didSet {
+            UserDefaults.standard.set(lockCamera, forKey: "tether.pcPriority")
             if lockCamera != oldValue { applyPriority() }
         }
     }
@@ -529,8 +580,7 @@ final class TetherSession: ObservableObject {
         // Off USB there is no network to raise: a stand-in that is never started.
         self.hotspot = hotspot ?? (TetherLink.current == .usb ? TetherHotspot(demo: (.off, nil, nil)) : TetherHotspot())
         let d = UserDefaults.standard
-        // Every session starts with PC priority; a toggle lasts that session.
-        lockCamera = true
+        lockCamera = d.object(forKey: "tether.pcPriority") as? Bool ?? true
         artist = d.string(forKey: "tether.artist") ?? ""
         keywords = d.string(forKey: "tether.keywords") ?? ""
         cameraName = d.string(forKey: "tether.cameraName") ?? ""
@@ -632,6 +682,8 @@ extension TetherSession {
         let up = status == .ready
         let s = TetherSession(hotspot: TetherHotspot(demo: (status, up ? "GFX Tether" : nil, up ? "192.168.77.1" : nil)))
         s.overlays = [.histogram, .grid]
+        if scene == .shooting { s.overlays.insert(.meter); s.pulse.meter = 0.7; s.pulse.meterPeak = 1.3 }
+        if scene == .astro { s.tab = .astro; s.astroPlan = .suggested(.deepSky, aperture: 2.8) }
         s.cropMask = .off
         switch scene {
         case .connect, .hotspotStarting, .hotspotFailed: return s

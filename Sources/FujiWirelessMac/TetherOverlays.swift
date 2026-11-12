@@ -128,6 +128,13 @@ enum ProcessedLiveview {
     /// One context for every frame: making one costs more than the filters.
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
+    /// The frame turned by quarter turns clockwise, for a camera on its side.
+    static func turned(_ cg: CGImage, quarters: Int) -> CGImage? {
+        let orientation: CGImagePropertyOrientation = [.up, .right, .down, .left][((quarters % 4) + 4) % 4]
+        let ci = CIImage(cgImage: cg).oriented(orientation)
+        return context.createCGImage(ci, from: ci.extent)
+    }
+
     static func applyEffects(_ nsimg: NSImage, zebra: Bool, shadowZebra: Bool = false, peaking: Bool, isolate: Int = 0) -> NSImage? {
         guard let cg = nsimg.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let out = applyEffects(cg, zebra: zebra, shadowZebra: shadowZebra, peaking: peaking, isolate: isolate, peakColor: nil, peakHigh: false) else { return nil }
@@ -136,8 +143,20 @@ enum ProcessedLiveview {
 
     /// `peakColor` follows the camera's own MF assist when it is set to peaking.
     static func applyEffects(_ cg: CGImage, zebra: Bool, shadowZebra: Bool = false, peaking: Bool, isolate: Int = 0,
-                             peakColor: CIColor? = nil, peakHigh: Bool = false, falseColor: Bool = false) -> CGImage? {
+                             peakColor: CIColor? = nil, peakHigh: Bool = false, falseColor: Bool = false,
+                             mono: Bool = false, gain: (r: Double, b: Double)? = nil) -> CGImage? {
         var ci = CIImage(cgImage: cg)
+        // For the eye only: a neutral picked on the liveview, and colour taken
+        // out where it distracts. False color reads the camera's own picture.
+        if !falseColor {
+            if let gain {
+                ci = ci.applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: gain.r, y: 0, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: gain.b, w: 0),
+                ])
+            }
+            if mono { ci = ci.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0.0]) }
+        }
         // False color takes the place of the picture; zebras would only repeat it.
         if falseColor {
             ci = ci.applyingFilter("CIColorMatrix", parameters: [
@@ -349,8 +368,8 @@ enum TetherFalseColor {
                        format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
     }()
 
-    /// Stops from middle grey of a patch of the picture, read in linear light.
-    static func stops(in image: CGImage, x: Double, y: Double, radius: Double = 0.012) -> Double? {
+    /// The mean of a small patch in linear light, per channel.
+    static func patch(in image: CGImage, x: Double, y: Double, radius: Double = 0.012) -> (r: Double, g: Double, b: Double)? {
         let w = image.width, h = image.height
         let side = max(3, Int(Double(min(w, h)) * radius * 2))
         let cx = Int(x * Double(w)), cy = Int(y * Double(h))
@@ -367,10 +386,93 @@ enum TetherFalseColor {
             let c = Double(v) / 255
             return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
         }
-        var sum = 0.0
-        for i in 0..<(pw * ph) { sum += 0.2126 * linear(px[i * 4]) + 0.7152 * linear(px[i * 4 + 1]) + 0.0722 * linear(px[i * 4 + 2]) }
-        let mean = sum / Double(pw * ph)
+        var r = 0.0, g = 0.0, b = 0.0
+        for i in 0..<(pw * ph) { r += linear(px[i * 4]); g += linear(px[i * 4 + 1]); b += linear(px[i * 4 + 2]) }
+        let n = Double(pw * ph)
+        return (r / n, g / n, b / n)
+    }
+
+    /// Stops from middle grey of a patch of the picture, read in linear light.
+    static func stops(in image: CGImage, x: Double, y: Double) -> Double? {
+        guard let p = patch(in: image, x: x, y: y) else { return nil }
+        let mean = 0.2126 * p.r + 0.7152 * p.g + 0.0722 * p.b
         return mean > 0 ? log2(mean / 0.18) : -10
+    }
+}
+
+/// Exposure read off the liveview, shown like a level meter. This is the app's
+/// own reading of the picture the camera sends, weighted the way the metering
+/// mode names; the camera's meter itself is not exposed by the SDK as far as found.
+enum TetherMeter {
+    /// Stops from middle grey. Mode: 1 average, 2 centre weighted, 3 multi
+    /// (read as average here), 4 centre spot.
+    static func stops(in image: CGImage, mode: Int) -> Double? {
+        let w = 64, h = 48
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        ctx.interpolationQuality = .low
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var sum = 0.0, weights = 0.0
+        for y in 0..<h {
+            for x in 0..<w {
+                let dx = (Double(x) + 0.5) / Double(w) - 0.5, dy = (Double(y) + 0.5) / Double(h) - 0.5
+                let d2 = dx * dx + dy * dy
+                let weight: Double
+                switch mode {
+                case 2: weight = exp(-d2 / 0.045)                // most of the weight within the middle third
+                case 4: weight = d2 < 0.0025 ? 1 : 0            // a spot about a tenth of the frame across
+                default: weight = 1
+                }
+                guard weight > 0 else { continue }
+                let i = (y * w + x) * 4
+                sum += weight * (0.2126 * lin[Int(px[i])] + 0.7152 * lin[Int(px[i + 1])] + 0.0722 * lin[Int(px[i + 2])])
+                weights += weight
+            }
+        }
+        guard weights > 0 else { return nil }
+        let mean = sum / weights
+        return mean > 0 ? log2(mean / 0.18) : -10
+    }
+
+    private static let lin: [Double] = (0..<256).map { v in
+        let c = Double(v) / 255
+        return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+    }
+}
+
+/// The reading as a vertical tape, three stops either way of middle grey.
+struct TetherMeterTape: View {
+    let stops: Double
+    let peak: Double
+
+    var body: some View {
+        let span = 3.0
+        GeometryReader { geo in
+            let h = geo.size.height
+            let y = { (s: Double) in h * (0.5 - min(span, max(-span, s)) / (2 * span)) }
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 4).fill(.black.opacity(0.55))
+                // The bar grows from middle grey towards the reading.
+                Rectangle()
+                    .fill(abs(stops) < 0.34 ? TetherTheme.good : abs(stops) < 2 ? Color.yellow : TetherTheme.bad)
+                    .frame(width: 8, height: max(2, abs(y(stops) - y(0))))
+                    .offset(x: 6, y: min(y(stops), y(0)))
+                Rectangle().fill(.white.opacity(0.9)).frame(width: 12, height: 1.5).offset(x: 4, y: y(peak))
+                ForEach(-3...3, id: \.self) { s in
+                    Rectangle().fill(.white.opacity(s == 0 ? 0.9 : 0.45)).frame(width: s == 0 ? 20 : 6, height: 1)
+                        .offset(x: s == 0 ? 0 : 20, y: y(Double(s)))
+                    Text(s == 0 ? "0" : s > 0 ? "+\(s)" : "\(s)").font(.system(size: 8, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.75)).offset(x: 28, y: y(Double(s)) - 5)
+                }
+            }
+        }
+        .frame(width: 46)
+        .overlay(alignment: .bottom) {
+            Text(stops < -9 ? "–" : String(format: "%+.1f", stops)).font(.system(size: 10, weight: .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(.white).padding(.horizontal, 4).background(.black.opacity(0.6), in: Capsule()).offset(y: 20)
+        }
     }
 }
 

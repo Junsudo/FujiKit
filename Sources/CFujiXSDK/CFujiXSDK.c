@@ -326,3 +326,27 @@ long fx_ptp_caps(void *h, long code, long *type, long *valueType, long *count, v
     if (!f) f = (long (*)(void *, long, long *, long *, long *, void *))dlsym(lib, "XSDK_GetPropertyCaps");
     return f ? f(h, code, type, valueType, count, values) : -1;
 }
+// LOCK > FUNCTION SELECTION: three bitmaps (SDK manual 4.2.10.39-41).
+long fx_lockcat_cap(void *h, long n[3], long *l1, long *l2, long *l3) { return p_cap(h, 0x4078L, 6L, &n[0], &n[1], &n[2], l1, l2, l3); }
+long fx_lockcat_get(void *h, long out[3]) { return p_get(h, 0x4042L, 3L, &out[0], &out[1], &out[2]); }
+long fx_lockcat_set(void *h, long a, long b, long c) { return p_set(h, 0x4041L, 3L, a, b, c); }
+// In no header, shapes from the model's own table (Tools/sdk): custom bank
+// names (Gls / Sls, 254 characters) and ISO AUTO 1 to 3 (Gl* / Sl*, SDK_ISOAuto
+// packed: defaultISO, maxISO, minShutterSpeed, char name[32]).
+long fx_custom_name_get(void *h, long slot, char *out) { return p_get(h, 0x2199L, 2L, slot, out); }
+long fx_custom_name_set(void *h, long slot, const char *name) { return p_set(h, 0x2198L, 2L, slot, name); }
+#pragma pack(push, 1)
+typedef struct { long defaultISO, maxISO, minShutter; char name[32]; } fx_isoauto_t;
+#pragma pack(pop)
+long fx_isoauto_get(void *h, long n, long out[3]) {
+    fx_isoauto_t s; memset(&s, 0, sizeof s);
+    long rc = p_get(h, 0x2012L, 2L, n, &s);
+    out[0] = s.defaultISO; out[1] = s.maxISO; out[2] = s.minShutter;
+    return rc;
+}
+long fx_isoauto_set(void *h, long n, long base, long max, long minShutter) {
+    fx_isoauto_t s; memset(&s, 0, sizeof s);
+    if (p_get(h, 0x2012L, 2L, n, &s) != 0) memset(&s, 0, sizeof s);   // keeps the reserved name
+    s.defaultISO = base; s.maxISO = max; s.minShutter = minShutter;
+    return p_set(h, 0x2011L, 2L, n, &s);
+}

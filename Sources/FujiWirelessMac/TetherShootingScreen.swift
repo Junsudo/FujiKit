@@ -35,7 +35,13 @@ struct TetherShootingView: View {
                     TetherFilmstrip(tether: tether)
                     captureBar
                 }
-                if showInspector {
+                if tether.tab == .astro {
+                    HStack(spacing: 0) {
+                        Rectangle().fill(TetherTheme.line).frame(width: 1)
+                        TetherAstroPanel(tether: tether).frame(width: 320)
+                    }
+                    .transition(.move(edge: .trailing))
+                } else if showInspector {
                     HStack(spacing: 0) {
                         Rectangle().fill(TetherTheme.line).frame(width: 1)
                         TetherInspector(tether: tether, controls: others)
@@ -45,6 +51,7 @@ struct TetherShootingView: View {
                 }
             }
             .animation(.easeOut(duration: 0.2), value: showInspector)
+            .animation(.easeOut(duration: 0.2), value: tether.tab)
         }
         .background(TetherKeys(handle: press))
     }
@@ -310,6 +317,12 @@ struct TetherTopBar: View {
                 Circle().fill(tether.reconnectAttempt == nil ? TetherTheme.good : TetherTheme.accent).frame(width: 7, height: 7)
                 Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(TetherTheme.text)
             }
+            Picker("", selection: $tether.tab) {
+                Text("Shoot").tag(TetherTab.shoot)
+                Text("Astro").tag(TetherTab.astro)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .help("Astro: plan, shoot and stack a night's sky")
             if let b = tether.battery {
                 let power = tether.batteryPower
                 status(power == "charging" ? "battery.100percent.bolt" : batterySymbol,
@@ -383,6 +396,11 @@ struct TetherTopBar: View {
             }
             .pickerStyle(.inline)
             Button("Show This Grid on the Camera") { tether.sendGridToCamera() }
+            Divider()
+            Picker("Rotate liveview", selection: $tether.liveTurns) {
+                Text("0°").tag(0); Text("90°").tag(1); Text("180°").tag(2); Text("270°").tag(3)
+            }
+            if tether.liveWB != nil { Button("Reset Liveview Neutral") { tether.liveWB = nil } }
             Divider()
             Button("Overlay from File…") { tether.chooseOverlayFile() }
             Button("Overlay the Latest Shot") { tether.overlayLatestShot() }

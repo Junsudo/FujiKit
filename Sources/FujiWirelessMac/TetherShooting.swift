@@ -314,6 +314,7 @@ extension TetherSession {
     func sequenceEnded(_ outcome: FujiSequenceRunner.Outcome) {
         run = nil
         runTask = nil
+        astroRunEnded()
         switch outcome {
         case .finished(let n): notify("Sequence done", "\(n) frames")
         case .stopped: break
@@ -386,6 +387,9 @@ extension TetherSession {
         e.zebra = overlays.contains(.zebra)
         e.shadow = overlays.contains(.shadowZebra)
         e.falseColor = overlays.contains(.falseColor)
+        e.mono = overlays.contains(.mono)
+        e.turns = liveTurns
+        e.gain = liveWB
         if let camera {
             e.peakColor = [CIColor(red: 1, green: 1, blue: 1), CIColor(red: 1, green: 0.15, blue: 0.1),
                            CIColor(red: 0.2, green: 0.45, blue: 1), CIColor(red: 1, green: 0.9, blue: 0.1)][camera.color]
@@ -519,7 +523,11 @@ extension TetherSession {
     /// Tap on the picture: move the AF frame there, then focus.
     func focus(atX x: Double, y: Double) {
         guard let cam = camera, !isBlocked else { return }
-        let (h, v) = FujiAFGrid.cell(x: x, y: y, aspect: frameAspect, h: areaLimits?.h ?? -6...6, v: areaLimits?.v ?? -4...4)
+        // The click is on the picture as shown; the AF grid is the sensor's.
+        let turn = FujiTurn(liveTurns)
+        let s = turn.toSensor(x: x, y: y)
+        let (h, v) = FujiAFGrid.cell(x: s.x, y: s.y, aspect: turn.sensorAspect(display: frameAspect),
+                                     h: areaLimits?.h ?? -6...6, v: areaLimits?.v ?? -4...4)
         afBox = (h, v)
         Task.detached { [weak self] in
             let size = cam.focusAreaWithSize()?.size ?? 3

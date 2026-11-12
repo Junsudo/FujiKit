@@ -631,6 +631,8 @@ public final class XSDKCamera: @unchecked Sendable {
         return d == XSDKCamera.movieDrive ? 0x101 : 0x1
     }
     public static let movieDrive = 8
+    /// The priority to return to after movie: the app's choice, 2 by default.
+    public var preferredPriority = 2
     /// The still drive mode to go back to after movie.
     private var stillDrive = 4
     public func readMode() throws -> Int {
@@ -649,7 +651,7 @@ public final class XSDKCamera: @unchecked Sendable {
                     try setDrive(XSDKCamera.movieDrive)
                 } else {
                     try setDrive(stillDrive)
-                    try setPriority(2)
+                    try setPriority(preferredPriority)
                 }
             }
         }
@@ -664,6 +666,50 @@ public final class XSDKCamera: @unchecked Sendable {
         if v & 0x2 != 0 { return .standby }
         return .unavailable
     }
+    /// The names of custom banks C1 to C7 (EDIT/SAVE CUSTOM SETTING). In no
+    /// SDK header; the movie twins are in the manual (4.2.17.115).
+    public func customName(_ slot: Int) -> String? {
+        var text = [CChar](repeating: 0, count: 256)
+        guard (try? call("GetCustomName") { fx_custom_name_get($0, slot, &text) }) != nil else { return nil }
+        return String(cString: text)
+    }
+    public func setCustomName(_ slot: Int, _ name: String) throws {
+        try whenReady { try call("SetCustomName") { fx_custom_name_set($0, slot, String(name.prefix(254))) } }
+    }
+
+    /// ISO AUTO 1 to 3: base sensitivity, ceiling, slowest shutter. The struct
+    /// is in GFX100RF.h; the codes are not.
+    public func isoAuto(_ n: Int) -> (base: Int, max: Int, minShutter: Int)? {
+        var out = [0, 0, 0]
+        guard (try? call("GetISOAutoSetting") { h in out.withUnsafeMutableBufferPointer { fx_isoauto_get(h, n, $0.baseAddress) } }) != nil else { return nil }
+        return (out[0], out[1], out[2])
+    }
+    public func setISOAuto(_ n: Int, base: Int, max: Int, minShutter: Int) throws {
+        try whenReady { try call("SetISOAutoSetting") { fx_isoauto_set($0, n, base, max, minShutter) } }
+    }
+
+    /// LOCK > FUNCTION SELECTION: which controls SELECTED FUNCTION locks, as
+    /// three bitmaps. The options are every bit the body offers in each.
+    public func lockCategoryOptions() -> [[Int]] {
+        var n = [0, 0, 0]
+        guard (try? call("CapFunctionLockCategory") { h in n.withUnsafeMutableBufferPointer { fx_lockcat_cap(h, $0.baseAddress, nil, nil, nil) } }) != nil,
+              n.allSatisfy({ (0...64).contains($0) }) else { return [[], [], []] }
+        var a = [Int](repeating: 0, count: max(n[0], 1)), b = [Int](repeating: 0, count: max(n[1], 1)), c = [Int](repeating: 0, count: max(n[2], 1))
+        _ = try? call("CapFunctionLockCategory") { h in
+            n.withUnsafeMutableBufferPointer { np in a.withUnsafeMutableBufferPointer { ap in b.withUnsafeMutableBufferPointer { bp in
+                c.withUnsafeMutableBufferPointer { cp in fx_lockcat_cap(h, np.baseAddress, ap.baseAddress, bp.baseAddress, cp.baseAddress) } } } }
+        }
+        return [Array(a.prefix(n[0])), Array(b.prefix(n[1])), Array(c.prefix(n[2]))]
+    }
+    public func lockCategories() throws -> [Int] {
+        var out = [0, 0, 0]
+        try call("GetFunctionLockCategory") { h in out.withUnsafeMutableBufferPointer { fx_lockcat_get(h, $0.baseAddress) } }
+        return out
+    }
+    public func setLockCategories(_ v: [Int]) throws {
+        try whenReady { try call("SetFunctionLockCategory") { fx_lockcat_set($0, v[0], v[1], v[2]) } }
+    }
+
     /// Reads any code of the model's API table, shaped by its parameter string
     /// from `XSDK_APICode2APIInfo` (G or C, then l in, p out, s text, * block).
     /// Reading only: S and A codes are refused here. `inputs` fill the l slots.
@@ -1146,6 +1192,8 @@ public struct XSDKControl: Identifiable, @unchecked Sendable {
         // marks the camera reports, which the focus control draws. Codes in no
         // header; SDK_SetDOFScale writes PTP 0xD028 as it is.
         prop("dofscale", "DEPTH-OF-FIELD SCALE", cap: 0x2276, set: 0x2277, get: 0x2278, group: .focus, label: XSDKValues.dofScaleLabel),
+        // MIC/LINE input (SDK_MICLINE_SETTING_*): in the headers, not in the manual.
+        prop("micline", "MIC JACK INPUT", cap: 0x4267, set: 0x4264, get: 0x4265, group: .camera) { [1: "Mic", 2: "Line"][$0] ?? "\($0)" },
         prop("scaleunit", "DISTANCE UNIT", cap: 0x4235, set: 0x4215, get: 0x4216, group: .camera) { $0 == 2 ? "Feet" : $0 == 1 ? "Metres" : "\($0)" },
         XSDKControl(id: "autopowercustom", title: "AUTO POWER OFF 2 MIN SLOT", group: .camera, cap: { $0.customAutoPowerOffOptions() },
                     read: { try $0.getProp(0x4230) }, write: { try $0.setProp(0x4229, $1) }, label: XSDKValues.customAutoPowerOffLabel),

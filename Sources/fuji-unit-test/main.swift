@@ -67,6 +67,15 @@ check("time diff back", XSDKValues.hourMinute(XSDKValues.minutesOffset(hour: -9,
 check("time diff +5:45", XSDKValues.timeDifferenceLabel(345), "+5:45")
 check("date format", XSDKValues.dateFormatLabel(3), "MM/DD/YY")
 check("dof scale", XSDKValues.dofScaleLabel(1), "Pixel basis")
+for q in 0..<4 {
+    let t = FujiTurn(q)
+    let d = t.toDisplay(x: 0.2, y: 0.7), back = t.toSensor(x: d.x, y: d.y)
+    check("turn \(q) there and back", abs(back.x - 0.2) < 1e-9 && abs(back.y - 0.7) < 1e-9, true)
+}
+check("turn 1: sensor top left shows top right", FujiTurn(1).toDisplay(x: 0, y: 0).x, 1.0)
+check("turn 3: sensor top left shows bottom left", FujiTurn(3).toDisplay(x: 0, y: 0).y, 1.0)
+check("turn sideways aspect", FujiTurn(1).sensorAspect(display: 0.75), 1 / 0.75)
+check("turn -1 is 3", FujiTurn(-1).quarters, 3)
 check("battery on USB power", XSDKValues.batteryPowerLabel(0xFF), "on USB power")
 check("battery plain level", XSDKValues.batteryPowerLabel(0x0B), nil)
 check("room: enough", FujiSequenceRoom.check(frames: 10, bytesPerFrame: 200_000_000, macFree: 50_000_000_000, cardShots: 132, toMac: true, toCard: true).isEmpty, true)
@@ -450,6 +459,65 @@ check("xsdk error COMMUNICATION", XSDKValues.errorName(0x2001), "COMMUNICATION")
 check("xsdk error BUSY", XSDKValues.errorName(0x1006), "BUSY")
 check("xsdk ImageInformation is 88 bytes", MemoryLayout<FXImageInformation>.size, 88)
 check("xsdk DeviceInformation is 1857 bytes", MemoryLayout<FXDeviceInformation>.size, 1857)
+
+// MARK: Astro plan
+do {
+    let lim = FujiAstroPlan.limit(aperture: 4, sharpness: .pinpoint)
+    check("NPF at f/4, pinpoint: (35*4+30*3.76)/35 = 7 s", lim, 7)
+    check("NPF relaxed is three times", FujiAstroPlan.limit(aperture: 4, sharpness: .relaxed), 21)
+    var p = FujiAstroPlan(subSeconds: 7, totalMinutes: 30, darks: 10)
+    check("frames for 30 min of 7 s", p.frames, 258)
+    check("noise divisor sqrt(258)", (p.noiseDivisor * 10).rounded() / 10, 16.1)
+    check("wall time with overhead", p.wallSeconds, (258 + 10) * 10)
+    check("not trailed at the limit", p.trailsInFrame(aperture: 4), false)
+    p.subSeconds = 20
+    check("trailed past the limit", p.trailsInFrame(aperture: 4), true)
+    p.tracked = true
+    check("a tracker lifts the limit", p.trailsInFrame(aperture: 4), false)
+    check("no drift on a tracker", p.driftPixels, 0)
+    let q = FujiAstroPlan(subSeconds: 30, totalMinutes: 60, darks: 0)
+    check("120 frames of 30 s plus overhead arc 16.5 degrees", (q.trailDegrees * 10).rounded() / 10, 16.5)
+    check("duration label", FujiAstroPlan.duration(3900), "1 h 05 min")
+    check("suggested deep sky sub at f/4", FujiAstroPlan.suggested(.deepSky, aperture: 4).subSeconds, 7)
+}
+
+// MARK: Astro stack on a made-up sky
+do {
+    let size = FujiAstro.Size(width: 400, height: 300)
+    var rng = SystemRandomNumberGenerator()
+    let sky = (0..<60).map { _ in (x: Double.random(in: 20...380, using: &rng), y: Double.random(in: 20...280, using: &rng),
+                                   f: Double.random(in: 0.2...1, using: &rng)) }
+    let moves = (0..<6).map { i in FujiAstro.Transform(angle: Double(i) * 0.002, dx: Double(i) * 1.7, dy: Double(i) * -1.1) }
+    func render(_ t: FujiAstro.Transform, into b: UnsafeMutableBufferPointer<Float>) {
+        for i in 0..<(size.width * size.height) {
+            b[i * 4] = 0.02 + Float.random(in: 0...0.01); b[i * 4 + 1] = b[i * 4]; b[i * 4 + 2] = b[i * 4]; b[i * 4 + 3] = 1
+        }
+        for s in sky {
+            let p = t.apply(s.x, s.y)
+            for y in max(0, Int(p.y) - 4)...min(size.height - 1, Int(p.y) + 4) {
+                for x in max(0, Int(p.x) - 4)...min(size.width - 1, Int(p.x) + 4) {
+                    let d = (Double(x) - p.x) * (Double(x) - p.x) + (Double(y) - p.y) * (Double(y) - p.y)
+                    let v = Float(s.f * exp(-d / 2.5))
+                    for c in 0..<3 { b[(y * size.width + x) * 4 + c] += v }
+                }
+            }
+        }
+    }
+    let tmp = FileManager.default.temporaryDirectory
+    let scratch = try FujiAstro.Scratch(in: tmp)
+    let folder = scratch.folder
+    let (sum, result) = try FujiAstro.accumulate(count: moves.count, size: size, scratch: scratch, dark: nil,
+                                                 names: { "f\($0)" }, load: { render(moves[$0], into: $1) }, progress: { _ in })
+    check("stack used every frame", result.used, moves.count)
+    // A bright star stays a point: its peak after the mean is near a single frame's.
+    let bright = sky.max { $0.f < $1.f }!
+    let i = (Int(bright.y.rounded()) * size.width + Int(bright.x.rounded())) * 4
+    check("aligned star keeps its peak", sum[i] > Float(bright.f) * 0.6, true)
+    let found = FujiAstro.stars(sum, size: size)
+    check("stars found in the stack", found.count >= 40, true)
+    _ = folder
+}
+
 
 if failures == 0 {
     print("\n=== all unit tests PASSED ===")

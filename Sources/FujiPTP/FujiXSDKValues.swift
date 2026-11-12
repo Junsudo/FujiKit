@@ -188,6 +188,31 @@ public enum XSDKValues {
         return (v < 0 ? "-" : "+") + "\(abs(h)):" + String(format: "%02d", m)
     }
 
+    /// LOCK > FUNCTION SELECTION, by category and bit, in the SDK manual's
+    /// words (4.2.10.40). Only what a body offers is shown.
+    public static func lockItemLabel(category: Int, bit: Int) -> String {
+        let names: [[Int: String]] = [
+            [0x1: "Focus mode", 0x2: "Aperture", 0x4: "Shutter speed", 0x8: "ISO", 0x10: "Exposure compensation",
+             0x20: "Drive button", 0x40: "Metering mode", 0x80: "Q button", 0x100: "OIS switch", 0x200: "Program shift",
+             0x400: "View mode button", 0x800: "DISP", 0x1000: "AE-L button", 0x2000: "AF-L button", 0x4000: "MF assist",
+             0x8000: "Movie record button", 0x10000: "Selector up", 0x20000: "Selector right", 0x40000: "Selector left",
+             0x80000: "Selector down", 0x100000: "Fn1", 0x200000: "Fn2", 0x400000: "AF mode", 0x800000: "Face/eye detection",
+             0x2000000: "Other shooting menu", 0x4000000: "Format", 0x8000000: "Erase", 0x10000000: "Area, date and time",
+             0x20000000: "Reset", 0x40000000: "Silent mode", 0x80000000: "Sound"],
+            [0x1: "Screen set-up", 0x2: "Movie record", 0x4: "Color space", 0x10: "White balance", 0x20: "Film simulation",
+             0x40: "Focus stick", 0x80: "Focus range selector", 0x100: "Fn3", 0x200: "Fn4", 0x400: "Fn5", 0x800: "Fn10",
+             0x1000: "AF-ON", 0x2000: "Touch screen mode", 0x4000: "T-Fn1", 0x8000: "T-Fn2", 0x10000: "T-Fn3", 0x20000: "T-Fn4",
+             0x40000: "Sub monitor button", 0x4000000: "Viewfinder selector", 0x8000000: "Image switching lever",
+             0x10000000: "Mode dial", 0x20000000: "F dial", 0x40000000: "Fn dial", 0x80000000: "Sub monitor backlight"],
+            [0x1: "ISO button", 0x2: "Movie focus mode", 0x4: "Movie AF mode", 0x8: "Other movie menu", 0x10: "Exposure mode",
+             0x20: "WB button", 0x40: "Bluetooth pairing", 0x80: "Bluetooth", 0x100: "Subject detection",
+             0x200: "Other connection settings", 0x400: "Fm1", 0x800: "Fm2", 0x1000: "Fm3", 0x2000: "Communication set",
+             0x4000: "Information display", 0x8000: "Fn6"],
+        ]
+        guard (1...3).contains(category) else { return "\(bit)" }
+        return names[category - 1][bit] ?? String(format: "Item 0x%X", bit)
+    }
+
     public static func functionLockLabel(_ v: Int) -> String { [1: "Unlocked", 2: "All locked", 3: "Selected"][v] ?? "\(v)" }
     public static func viewModeLabel(_ v: Int) -> String {
         [1: "Eye sensor", 2: "EVF only", 3: "LCD only", 4: "EVF + eye sensor", 7: "ERF", 8: "Eye sensor on", 9: "Eye sensor off"][v] ?? "\(v)"

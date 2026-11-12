@@ -333,10 +333,12 @@ extension TetherSession {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               var image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
         else { return (nil, nil) }
+        if effects.turns % 4 != 0, let turned = ProcessedLiveview.turned(image, quarters: effects.turns) { image = turned }
         let plain = image
-        if effects.peaking || effects.zebra || effects.shadow || effects.falseColor,
+        if effects.peaking || effects.zebra || effects.shadow || effects.falseColor || effects.mono || effects.gain != nil,
            let worked = ProcessedLiveview.applyEffects(image, zebra: effects.zebra, shadowZebra: effects.shadow, peaking: effects.peaking,
-                                                       peakColor: effects.peakColor, peakHigh: effects.peakHigh, falseColor: effects.falseColor) {
+                                                       peakColor: effects.peakColor, peakHigh: effects.peakHigh, falseColor: effects.falseColor,
+                                                       mono: effects.mono, gain: effects.gain) {
             image = worked
         }
         return (NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)), plain)
@@ -381,6 +383,10 @@ extension TetherSession {
             shots[i].files.append(url)
             // One file per frame for what is made afterwards: the picture that
             // opens fastest, which replaces the RAW when its pair arrives.
+            if astroCollecting, run != nil {
+                if shared.naming.dark { if !astroDarks.contains(id) { astroDarks.append(id) } }
+                else if !astroLights.contains(id) { astroLights.append(id) }
+            }
             if let r = run, !shared.naming.dark {
                 var files = lastRun?.kind == r.plan.kind && lastRunID == r.started ? lastRun!.files : []
                 let others = shots[i].files.dropLast()
@@ -428,6 +434,7 @@ extension TetherSession {
     /// One step along what the camera allows. Rapid steps coalesce: only the
     /// latest target goes out.
     func step(_ control: XSDKControl, by delta: Int) {
+        if TetherRender.tracing { TetherRender.stepped.append((control.id, delta)) }
         guard let state = controls[control.id], state.options.count > 1, !isBlocked else { return }
         let base = pending[control.id] ?? state.value
         guard let base, let i = state.options.firstIndex(of: base) else { return }
@@ -495,15 +502,10 @@ extension TetherSession {
                 show("\(control.title): \(error)", .warn)
             } else {
                 if let now = result.0 { controls[control.id]?.value = now }
-                if result.0 != wanted, !lockCamera {
-                    // The body kept its value: take priority and send it again.
-                    lockCamera = true
-                    try? await Task.sleep(nanoseconds: 300_000_000)
-                    pending[control.id] = wanted
-                    continue
-                }
                 if result.0 != wanted {
-                    show("\(control.title): the camera kept \(result.0.map(control.label) ?? "its value"). Check its dial.", .warn)
+                    // In camera priority a dial owns its setting; PC priority is the user's switch.
+                    show("\(control.title): the camera kept \(result.0.map(control.label) ?? "its value")"
+                         + (lockCamera ? ". Check its dial." : ": its dial leads in camera priority."), .warn)
                 }
             }
         }

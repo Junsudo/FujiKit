@@ -54,3 +54,35 @@ public enum FujiAFGrid {
         return (0.5 + Double(h) * pitch / size.width, 0.5 - Double(v) * pitch / size.height)
     }
 }
+
+/// The liveview turned by quarter turns clockwise for a camera on its side.
+/// Clicks land on the turned picture; the AF grid and face frames live on the
+/// sensor's. Points are fractions, (0, 0) at the top left.
+public struct FujiTurn: Equatable, Sendable {
+    public let quarters: Int
+    public init(_ quarters: Int) { self.quarters = ((quarters % 4) + 4) % 4 }
+    public var isSideways: Bool { quarters % 2 == 1 }
+
+    /// A point on the turned picture, as the sensor sees it.
+    public func toSensor(x: Double, y: Double) -> (x: Double, y: Double) {
+        switch quarters {
+        case 1: return (y, 1 - x)
+        case 2: return (1 - x, 1 - y)
+        case 3: return (1 - y, x)
+        default: return (x, y)
+        }
+    }
+
+    /// A point on the sensor's picture, where it shows after the turn.
+    public func toDisplay(x: Double, y: Double) -> (x: Double, y: Double) {
+        switch quarters {
+        case 1: return (1 - y, x)
+        case 2: return (1 - x, 1 - y)
+        case 3: return (y, 1 - x)
+        default: return (x, y)
+        }
+    }
+
+    /// The sensor picture's width over height, from the turned picture's.
+    public func sensorAspect(display: Double) -> Double { isSideways && display > 0 ? 1 / display : display }
+}

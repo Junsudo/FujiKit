@@ -542,4 +542,78 @@ extension TetherSession {
         guard let image = live.source ?? live.image, let stops = TetherFalseColor.stops(in: image, x: x, y: y) else { return }
         spotReading = (x, y, stops)
     }
+
+    /// Reads which controls the body lets SELECTED FUNCTION lock, and which it does.
+    func loadLockItems() {
+        guard let cam = camera else { return }
+        Task {
+            let (options, locked) = await Task.detached { (cam.lockCategoryOptions(), (try? cam.lockCategories()) ?? [0, 0, 0]) }.value
+            self.lockOptions = options
+            self.lockedItems = locked
+            let (names, autos) = await Task.detached { () -> ([String], [[Int]]) in
+                let names = (1...7).map { cam.customName($0) }
+                let autos = (1...3).map { cam.isoAuto($0) }
+                return (names.contains(where: { $0 == nil }) ? [] : names.compactMap { $0 },
+                        autos.contains(where: { $0 == nil }) ? [] : autos.compactMap { $0.map { [$0.base, $0.max, $0.minShutter] } })
+            }.value
+            self.customNames = names
+            self.isoAutos = autos
+        }
+    }
+
+    /// One control in or out of the SELECTED FUNCTION list; the body's own
+    /// LOCK SETTING decides whether the list is in force.
+    func toggleLockItem(category: Int, bit: Int) {
+        guard let cam = camera, (1...3).contains(category) else { return }
+        var next = lockedItems
+        next[category - 1] ^= bit
+        lockedItems = next
+        Task {
+            let result = await Task.detached { () -> ([Int]?, String?) in
+                do { try cam.setLockCategories(next); return (try? cam.lockCategories(), nil) }
+                catch { return (try? cam.lockCategories(), error.localizedDescription) }
+            }.value
+            if let now = result.0 { self.lockedItems = now }
+            if let failure = result.1 { self.show("Lock: \(failure)", .warn) }
+        }
+    }
+
+    /// A neutral for the liveview alone: the spot clicked becomes grey on the
+    /// screen. The camera's white balance and the files are not touched.
+    func pickLiveWB(x: Double, y: Double) {
+        guard let image = live.source ?? live.image, let p = TetherFalseColor.patch(in: image, x: x, y: y),
+              p.r > 0.002, p.g > 0.002, p.b > 0.002 else { show("Too dark there to take a neutral from", .info); return }
+        liveWB = (min(4, max(0.25, p.g / p.r)), min(4, max(0.25, p.g / p.b)))
+        show("Liveview neutral set here: the camera's white balance is unchanged", .info)
+    }
+
+    func renameCustom(_ slot: Int, to name: String) {
+        guard let cam = camera, customNames.indices.contains(slot - 1) else { return }
+        customNames[slot - 1] = name
+        Task {
+            let result = await Task.detached { () -> (String?, String?) in
+                do { try cam.setCustomName(slot, name); return (cam.customName(slot), nil) }
+                catch { return (cam.customName(slot), error.localizedDescription) }
+            }.value
+            if let now = result.0, self.customNames.indices.contains(slot - 1) { self.customNames[slot - 1] = now }
+            self.show(result.1.map { "Custom \(slot): \($0)" } ?? "Custom \(slot) named \(name)", result.1 == nil ? .ok : .warn)
+        }
+    }
+
+    /// One field of ISO AUTO n: 0 base sensitivity, 1 ceiling, 2 slowest shutter.
+    func setISOAuto(_ n: Int, field: Int, to value: Int) {
+        guard let cam = camera, isoAutos.indices.contains(n - 1), (0...2).contains(field) else { return }
+        var next = isoAutos[n - 1]
+        next[field] = value
+        isoAutos[n - 1] = next
+        Task {
+            let result = await Task.detached { () -> ([Int]?, String?) in
+                let read = { cam.isoAuto(n).map { [$0.base, $0.max, $0.minShutter] } }
+                do { try cam.setISOAuto(n, base: next[0], max: next[1], minShutter: next[2]); return (read(), nil) }
+                catch { return (read(), error.localizedDescription) }
+            }.value
+            if let now = result.0, self.isoAutos.indices.contains(n - 1) { self.isoAutos[n - 1] = now }
+            if let failure = result.1 { self.show("ISO AUTO \(n): \(failure)", .warn) }
+        }
+    }
 }

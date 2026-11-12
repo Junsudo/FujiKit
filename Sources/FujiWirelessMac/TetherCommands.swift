@@ -36,6 +36,8 @@ struct TetherCommands: Commands {
             Button("Save Star Focus") { tether.saveStarFocus() }.disabled(!isConnected)
             Button("Go to Star Focus") { tether.goToStarFocus() }.disabled(!isConnected || tether.starFocus == nil)
             Divider()
+            Toggle("Mac Sets the Camera (PC Priority)", isOn: $tether.lockCamera)
+            Divider()
             Button("Disconnect") { tether.disconnect() }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
                 .disabled(!isConnected)
@@ -80,6 +82,10 @@ struct TetherCommands: Commands {
                     }))
             }
             Toggle("Show Each Shot After Taking It", isOn: $tether.autoReview)
+            Picker("Tab", selection: $tether.tab) {
+                Text("Shoot").tag(TetherTab.shoot).keyboardShortcut("1", modifiers: [.command, .option])
+                Text("Astro").tag(TetherTab.astro).keyboardShortcut("2", modifiers: [.command, .option])
+            }
             Toggle("Astro Mode", isOn: Binding(get: { tether.astro }, set: { tether.setAstro($0) }))
                 .keyboardShortcut("a", modifiers: [.command, .shift])
             Toggle("Magnify and Measure Stars", isOn: Binding(get: { tether.loupe }, set: { tether.setLoupe($0) }))

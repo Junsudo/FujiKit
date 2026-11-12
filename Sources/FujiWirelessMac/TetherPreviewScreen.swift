@@ -49,11 +49,13 @@ struct TetherPreview: View {
                     .allowsHitTesting(false)
                 }
                 if let box = tether.afBox, !tether.loupe {
-                    let at = FujiAFGrid.point(h: box.h, v: box.v, aspect: tether.frameAspect)
+                    let turn = FujiTurn(tether.liveTurns)
+                    let cell = FujiAFGrid.point(h: box.h, v: box.v, aspect: turn.sensorAspect(display: tether.frameAspect))
+                    let at = turn.toDisplay(x: cell.x, y: cell.y)
                     AFMark(x: at.x, y: at.y, color: afColor, imageRect: rect)
                 }
                 ForEach(Array((tether.loupe ? [] : tether.faces).enumerated()), id: \.offset) { _, face in
-                    FaceMark(face: face, imageRect: rect)
+                    FaceMark(face: face, imageRect: rect, turn: FujiTurn(tether.liveTurns))
                 }
                 if tether.loupe, tether.frameSize != nil {
                     TetherStarMeter(tether: tether)
@@ -62,6 +64,12 @@ struct TetherPreview: View {
                 if let spot = tether.spotReading, tether.frameSize != nil, !tether.loupe {
                     TetherSpotMark(stops: spot.stops)
                         .position(x: rect.minX + spot.x * rect.width, y: rect.minY + spot.y * rect.height + 12)
+                        .allowsHitTesting(false)
+                }
+                if tether.overlays.contains(.meter), tether.frameSize != nil {
+                    TetherMeterReadout(pulse: tether.pulse)
+                        .frame(height: min(260, rect.height * 0.55))
+                        .position(x: rect.minX + 34, y: rect.midY)
                         .allowsHitTesting(false)
                 }
                 if tether.overlays.contains(.falseColor), tether.frameSize != nil {
@@ -81,7 +89,11 @@ struct TetherPreview: View {
                 guard rect.width > 0, rect.height > 0, rect.contains(point) else { return }
                 let x = (point.x - rect.minX) / rect.width, y = (point.y - rect.minY) / rect.height
                 // Option-click reads the light there; a plain click focuses.
-                if NSEvent.modifierFlags.contains(.option) { tether.meterSpot(x: x, y: y) } else { tether.spotReading = nil; tether.focus(atX: x, y: y) }
+                // Control-click makes that spot neutral on the screen.
+                let keys = NSEvent.modifierFlags
+                if keys.contains(.control) { tether.pickLiveWB(x: x, y: y) }
+                else if keys.contains(.option) { tether.meterSpot(x: x, y: y) }
+                else { tether.spotReading = nil; tether.focus(atX: x, y: y) }
             }
             .overlay(alignment: .bottom) { transferPill }
             .overlay(alignment: .bottom) {
@@ -158,13 +170,17 @@ struct TetherPreview: View {
 struct FaceMark: View {
     let face: XSDKCamera.Face
     let imageRect: CGRect
+    var turn = FujiTurn(0)
 
     var body: some View {
+        // The camera gives the frame on the sensor's picture; the liveview may be turned.
+        let centre = turn.toDisplay(x: face.x + face.width / 2, y: face.y + face.height / 2)
+        let w = turn.isSideways ? face.height : face.width, h = turn.isSideways ? face.width : face.height
         RoundedRectangle(cornerRadius: 3)
             .stroke(face.isSelected ? TetherTheme.good : Color.white.opacity(0.65), lineWidth: 1.5)
-            .frame(width: imageRect.width * face.width, height: imageRect.height * face.height)
-            .position(x: imageRect.minX + imageRect.width * (face.x + face.width / 2),
-                      y: imageRect.minY + imageRect.height * (face.y + face.height / 2))
+            .frame(width: imageRect.width * w, height: imageRect.height * h)
+            .position(x: imageRect.minX + imageRect.width * centre.x,
+                      y: imageRect.minY + imageRect.height * centre.y)
             .allowsHitTesting(false)
     }
 }
@@ -330,3 +346,11 @@ struct AFMark: View {
 
 /// Large look at a shot. A click goes to full pixels at that spot; with a
 /// shot held for comparing, both sides move together.
+
+/// Redraws with the pulse, not with the session: four times a second.
+struct TetherMeterReadout: View {
+    @ObservedObject var pulse: TetherPulse
+    var body: some View {
+        if let stops = pulse.meter { TetherMeterTape(stops: stops, peak: pulse.meterPeak) }
+    }
+}

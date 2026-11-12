@@ -117,6 +117,7 @@ extension TetherSession {
     func open() async -> Bool {
         let cam = XSDKCamera()
         let priority = lockCamera ? 2 : 1
+        cam.preferredPriority = priority
         let opened = await Task.detached { () -> Result<(XSDKCamera.Info, Int?), Error> in
             do {
                 let info = try cam.open()
@@ -153,6 +154,7 @@ extension TetherSession {
                 await self?.setFocusRange(range)
                 let lens = cam.lensName()
                 await self?.setLensName(lens)
+                await self?.loadLockItems()
                 if let note = Self.syncClock(cam, always: false) { await self?.show(note, .info) }
             }
             return true
@@ -279,9 +281,12 @@ extension TetherSession {
     func applyPriority() {
         guard let cam = camera else { return }
         let on = lockCamera
+        cam.preferredPriority = on ? 2 : 1
+        shared.optionsStale = true
         Task.detached { [weak self] in
-            let failure = Self.attempt { try cam.setPriority(on ? 2 : 1) }
-            await self?.show(failure.map { "Camera lock: \($0)" } ?? (on ? "Camera controls locked" : "Camera controls unlocked"),
+            let failure = Self.attempt { try cam.whenReady { try cam.setPriority(on ? 2 : 1) } }
+            await self?.show(failure.map { "Priority: \($0)" }
+                             ?? (on ? "This Mac sets the camera (PC priority)" : "The camera's dials lead (camera priority)"),
                              failure == nil ? .ok : .warn)
         }
     }

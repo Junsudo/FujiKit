@@ -150,6 +150,8 @@ extension TetherOverlay {
         case .zebra: return "circle.lefthalf.striped.horizontal"
         case .shadowZebra: return "circle.lefthalf.striped.horizontal.inverse"
         case .falseColor: return "paintpalette"
+        case .mono: return "circle.lefthalf.filled"
+        case .meter: return "gauge.with.dots.needle.33percent"
         }
     }
 }

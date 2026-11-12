@@ -443,15 +443,36 @@ struct TetherInspector: View {
                 divider
                 section("Camera") {
                     HStack {
-                        Text("Lock camera controls").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
+                        Text("Mac sets the camera").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
                         Spacer()
                         Toggle("", isOn: $tether.lockCamera)
                             .labelsHidden()
                             .toggleStyle(.switch)
                             .controlSize(.mini)
                     }
-                    .help("Dials and buttons on the camera stop working while this is on.")
+                    .help("On: PC priority. Settings here win over the camera's dials; drive is Single only and movie is out of reach. Off: camera priority. The dials lead; every drive mode and movie open.")
                     rows(available(.camera))
+                    if tether.lockOptions.contains(where: { !$0.isEmpty }) {
+                        HStack {
+                            Text("Locked controls").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
+                            Spacer()
+                            Menu {
+                                ForEach(0..<3, id: \.self) { c in
+                                    ForEach(tether.lockOptions[c], id: \.self) { bit in
+                                        Toggle(XSDKValues.lockItemLabel(category: c + 1, bit: bit), isOn: Binding(
+                                            get: { tether.lockedItems[c] & bit != 0 },
+                                            set: { _ in tether.toggleLockItem(category: c + 1, bit: bit) }))
+                                    }
+                                    if c < 2, !tether.lockOptions[c].isEmpty { Divider() }
+                                }
+                            } label: {
+                                let n = (0..<3).reduce(0) { sum, c in sum + tether.lockOptions[c].filter { tether.lockedItems[c] & $0 != 0 }.count }
+                                Text(n == 0 ? "None" : "\(n) selected").font(.system(size: 12, weight: .medium))
+                            }
+                            .menuStyle(.borderlessButton).fixedSize()
+                        }
+                        .help("LOCK > FUNCTION SELECTION: what BODY LOCK locks when it is set to Selected.")
+                    }
                     if let count = tether.shutterCount { fact("Shutter count", count.formatted()) }
                     if let lens = tether.lensName { fact("Lens", lens) }
                     if let firmware = tether.firmware { fact("Firmware", firmware) }
@@ -465,6 +486,32 @@ struct TetherInspector: View {
                     }
                 }
                 divider
+                if !tether.isoAutos.isEmpty {
+                    section("ISO auto") {
+                        ForEach(Array(tether.isoAutos.enumerated()), id: \.offset) { i, auto in
+                            HStack(spacing: 6) {
+                                Text("AUTO\(i + 1)").font(.system(size: 12)).foregroundStyle(TetherTheme.text2)
+                                Spacer(minLength: 4)
+                                autoMenu(i + 1, 0, auto[0], "iso")
+                                Text("to").font(.system(size: 11)).foregroundStyle(TetherTheme.text3)
+                                autoMenu(i + 1, 1, auto[1], "iso")
+                                autoMenu(i + 1, 2, auto[2], "shutter")
+                            }
+                            .frame(height: 24)
+                        }
+                    }
+                    divider
+                }
+                if !tether.customNames.isEmpty {
+                    section("Custom banks") {
+                        ForEach(Array(tether.customNames.enumerated()), id: \.offset) { i, _ in
+                            field("C\(i + 1)", Binding(get: { tether.customNames.indices.contains(i) ? tether.customNames[i] : "" },
+                                                        set: { if tether.customNames.indices.contains(i) { tether.customNames[i] = $0 } }),
+                                  submit: { tether.renameCustom(i + 1, to: tether.customNames[i]) })
+                        }
+                    }
+                    divider
+                }
                 section("File info") {
                     field("Artist", $tether.artist, submit: tether.applyArtist)
                     field("Copyright", $tether.copyright, submit: tether.applyCopyright)
@@ -517,6 +564,20 @@ struct TetherInspector: View {
         }
         .buttonStyle(.plain)
         .disabled(tether.isBlocked)
+    }
+
+    /// One value of an ISO AUTO set, picked from what the ISO or shutter dial offers.
+    private func autoMenu(_ n: Int, _ fieldIndex: Int, _ value: Int, _ source: String) -> some View {
+        let control = XSDKControl.all.first { $0.id == source }
+        let options = (tether.controls[source]?.options ?? []).filter { $0 > 0 }
+        return Menu {
+            ForEach(options, id: \.self) { v in
+                Button(control?.label(v) ?? "\(v)") { tether.setISOAuto(n, field: fieldIndex, to: v) }
+            }
+        } label: {
+            Text(control?.label(value) ?? "\(value)").font(.system(size: 12, weight: .medium)).monospacedDigit()
+        }
+        .menuStyle(.borderlessButton).fixedSize()
     }
 
     private func field(_ name: String, _ text: Binding<String>, submit: @escaping () -> Void) -> some View {

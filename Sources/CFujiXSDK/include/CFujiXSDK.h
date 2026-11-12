@@ -198,4 +198,13 @@ long fx_prop_any(int kind, void *handle, long code, long n, long *args);
 long fx_ptp_get(void *handle, long code, long type, void *value);
 long fx_ptp_caps(void *handle, long code, long *type, long *valueType, long *count, void *values);
 
+long fx_lockcat_cap(void *handle, long n[3], long *l1, long *l2, long *l3);
+long fx_lockcat_get(void *handle, long out[3]);
+long fx_lockcat_set(void *handle, long a, long b, long c);
+
+long fx_custom_name_get(void *handle, long slot, char *out);
+long fx_custom_name_set(void *handle, long slot, const char *name);
+long fx_isoauto_get(void *handle, long n, long out[3]);
+long fx_isoauto_set(void *handle, long n, long base, long max, long minShutter);
+
 #endif
