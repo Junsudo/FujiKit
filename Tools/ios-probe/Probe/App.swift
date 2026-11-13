@@ -2,7 +2,14 @@ import SwiftUI
 
 @main
 struct ProbeApp: App {
-    var body: some Scene { WindowGroup { ProbeView() } }
+    var body: some Scene {
+        WindowGroup {
+            TabView {
+                TetherTestView().tabItem { Label("Tether", systemImage: "camera") }
+                ProbeView().tabItem { Label("Probe", systemImage: "stethoscope") }
+            }
+        }
+    }
 }
 
 struct ProbeView: View {
@@ -27,7 +34,6 @@ struct ProbeView: View {
             }
         }
         .padding()
-        .task { run() }
     }
 
     func run() {

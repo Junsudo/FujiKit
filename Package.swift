@@ -3,9 +3,10 @@ import PackageDescription
 
 let package = Package(
     name: "FujiKit",
-    platforms: [.macOS(.v13), .iOS(.v16)],
+    platforms: [.macOS(.v13), .iOS("26.0")],
     products: [
         .library(name: "FujiPTP", targets: ["FujiPTP"]),
+        .library(name: "FujiXSDK", targets: ["FujiXSDK"]),
         .executable(name: "fuji-cli", targets: ["fuji-cli"]),
         .executable(name: "FujiWirelessMac", targets: ["FujiWirelessMac"]),
         .executable(name: "fuji-unit-test", targets: ["fuji-unit-test"]),

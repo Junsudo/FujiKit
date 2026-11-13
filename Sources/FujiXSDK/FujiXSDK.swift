@@ -57,9 +57,13 @@ public enum FujiXSDK {
         let repo = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         paths.append(repo.appendingPathComponent("Vendor/FujiXSDK/macOS").path)
+        #if os(macOS)
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         paths.append(home + "/Library/Application Support/FujiWireless/XSDK")
         paths.append(home + "/Downloads/SDK13410/REDISTRIBUTABLES/macOS/SDK_13400")
+        #else
+        paths.append(Bundle.main.bundlePath + "/sdk-ios")   // the retagged copy an iOS app carries
+        #endif
         return paths
     }
 
