@@ -33,7 +33,12 @@ public enum FujiNetwork {
 /// upwards. A crop keeps the pitch and shortens the range, so a position on
 /// screen needs the shape of the picture and the camera's own limits.
 public enum FujiAFGrid {
-    private static let pitch = 812.0, sensorWidth = 11648.0, sensorHeight = 8736.0
+    /// One cell of the 117-point grid; the 425-point grid's cells are half as
+    /// wide (SDK manual p. 242: h -6 to +6 against -12 to +12 at 4:3).
+    public static let pitch117 = 812.0
+    private static let sensorWidth = 11648.0, sensorHeight = 8736.0
+    /// The cell pitch for the range CapFocusArea gives: past 6 across, 425 points.
+    public static func pitch(forH h: ClosedRange<Int>?) -> Double { (h?.upperBound ?? 6) > 6 ? pitch117 / 2 : pitch117 }
 
     private static func picture(aspect: Double) -> (width: Double, height: Double) {
         aspect >= sensorWidth / sensorHeight ? (sensorWidth, sensorWidth / aspect) : (sensorHeight * aspect, sensorHeight)
@@ -42,16 +47,22 @@ public enum FujiAFGrid {
     /// The cell under a point given as fractions of the picture.
     public static func cell(x: Double, y: Double, aspect: Double,
                             h: ClosedRange<Int> = -6...6, v: ClosedRange<Int> = -4...4) -> (h: Int, v: Int) {
-        let size = picture(aspect: aspect)
+        let size = picture(aspect: aspect), pitch = pitch(forH: h)
         let column = Int(((x - 0.5) * size.width / pitch).rounded())
         let row = Int(((0.5 - y) * size.height / pitch).rounded())
         return (min(h.upperBound, max(h.lowerBound, column)), min(v.upperBound, max(v.lowerBound, row)))
     }
 
     /// Where a cell sits, as fractions of the picture.
-    public static func point(h: Int, v: Int, aspect: Double) -> (x: Double, y: Double) {
+    public static func point(h: Int, v: Int, aspect: Double, pitch: Double = pitch117) -> (x: Double, y: Double) {
         let size = picture(aspect: aspect)
         return (0.5 + Double(h) * pitch / size.width, 0.5 - Double(v) * pitch / size.height)
+    }
+
+    /// One cell as fractions of the picture's width and height.
+    public static func cellSize(aspect: Double, pitch: Double = pitch117) -> (w: Double, h: Double) {
+        let size = picture(aspect: aspect)
+        return (pitch / size.width, pitch / size.height)
     }
 }
 

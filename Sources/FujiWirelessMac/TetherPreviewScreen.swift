@@ -50,7 +50,7 @@ struct TetherPreview: View {
                 }
                 if let box = tether.afBox, !tether.loupe {
                     let turn = FujiTurn(tether.liveTurns)
-                    let cell = FujiAFGrid.point(h: box.h, v: box.v, aspect: turn.sensorAspect(display: tether.frameAspect))
+                    let cell = FujiAFGrid.point(h: box.h, v: box.v, aspect: turn.sensorAspect(display: tether.frameAspect), pitch: FujiAFGrid.pitch(forH: tether.areaLimits?.h))
                     let at = turn.toDisplay(x: cell.x, y: cell.y)
                     AFMark(x: at.x, y: at.y, color: afColor, imageRect: rect)
                 }

@@ -35,9 +35,22 @@ final class FujiAppDelegate: NSObject, NSApplicationDelegate {
 struct FujiWirelessMacApp: App {
     @NSApplicationDelegateAdaptor(FujiAppDelegate.self) private var appDelegate
     @StateObject private var permissions = PermissionsWarmup()
-    @StateObject private var tether = TetherSession()
+    @StateObject private var tether: TetherSession
 
     init() {
+        // FUJI_TETHER_DEMO=1: the window as it is with a camera, without one: a real
+        // picture as the liveview, made-up settings, nothing sent anywhere.
+        if ProcessInfo.processInfo.environment["FUJI_TETHER_DEMO"] != nil
+            || Bundle.main.object(forInfoDictionaryKey: "FujiDemo") as? Bool == true {
+            let photo = Bundle.main.url(forResource: "demo-liveview", withExtension: "jpg").flatMap { NSImage(contentsOf: $0) }
+            _tether = StateObject(wrappedValue: MainActor.assumeIsolated {
+                let s = TetherSession.demo(.shooting, photo: photo)
+                s.startDemoLive(photo)
+                return s
+            })
+        } else {
+            _tether = StateObject(wrappedValue: MainActor.assumeIsolated { TetherSession() })
+        }
         if let folder = ProcessInfo.processInfo.environment["FUJI_TETHER_RENDER"] {
             MainActor.assumeIsolated { TetherRender.run(into: folder) }
             exit(0)

@@ -29,3 +29,4 @@ iclog.txt
 snapA.txt
 *.bak
 dist/
+.claude/settings.local.json

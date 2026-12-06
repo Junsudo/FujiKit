@@ -40,6 +40,14 @@ static f_hpp p_capmeter, p_capdrive, p_capkelvin; static f_hp p_getmeter, p_getd
 static f_hl p_setmeter, p_setdrive, p_setkelvin; static f_h p_poweroff;
 static f_imginfo p_imginfo; static f_readimg p_readimg; static f_prop p_set, p_get, p_cap;
 
+/* The SDK's getters write further than their documented size: GetCustomName
+   memset tens of kilobytes into a 256-byte buffer (found under Guard Malloc).
+   Every getter that fills an array or struct is given this much room, then
+   only what is documented is copied out. */
+#define FX_ROOM 65536
+#define FX_PAD(out, n, call) do { long *pad_ = calloc(FX_ROOM / sizeof(long), sizeof(long)); \
+    if (!pad_) return -1; long r_ = (call); memcpy((out), pad_, (n) * sizeof(long)); free(pad_); return r_; } while (0)
+
 #define NEED(var, type, name) do { var = (type)dlsym(lib, name); \
     if (!var) { snprintf(err, errlen, "symbol %s missing", name); dlclose(lib); lib = NULL; return -2; } } while (0)
 
@@ -92,7 +100,14 @@ long fx_open_ex(const char *device, void **h, long *mode) {
 }
 long fx_close(void *h) { return p_close(h); }
 long fx_get_error(void *h, long *api, long *e) { return p_err(h, api, e); }
-long fx_get_device_info(void *h, FXDeviceInformation *i) { return p_devinfo(h, i); }
+long fx_get_device_info(void *h, FXDeviceInformation *i) {
+    FXDeviceInformation *pad = calloc(1, FX_ROOM > sizeof *pad ? FX_ROOM : sizeof *pad);
+    if (!pad) return -1;
+    long r = p_devinfo(h, pad);
+    memcpy(i, pad, sizeof *i);
+    free(pad);
+    return r;
+}
 long fx_set_priority_mode(void *h, long m) { return p_prio(h, m); }
 long fx_get_priority_mode(void *h, long *m) { return p_getprio(h, m); }
 long fx_set_media_record(void *h, long m) { return p_media(h, m); }
@@ -147,9 +162,18 @@ long fx_get_focus_cap(void *h, FXFocusPosCap *c) {
     c->lStructVer = 0x00010000L;
     return p_cap(h, 0x2259L, 2L, &size, c);
 }
-long fx_get_focus_indicator(void *h, long out[6]) { return p_get(h, 0x226BL, 1L, out); }
-long fx_get_focus_area(void *h, long direction, long out[3]) { return p_get(h, 0x2206L, 2L, direction, out); }
-long fx_get_face_frames(void *h, long *n, FXFaceFrame *f) { return p_get(h, 0x2166L, 2L, n, f); }
+long fx_get_focus_indicator(void *h, long out[6]) { FX_PAD(out, 6, p_get(h, 0x226BL, 1L, pad_)); }
+long fx_get_focus_area(void *h, long direction, long out[3]) { FX_PAD(out, 3, p_get(h, 0x2206L, 2L, direction, pad_)); }
+long fx_get_face_frames(void *h, long *n, FXFaceFrame *f) {
+    /* The caller holds 64 frames; the camera decides how many it writes. */
+    FXFaceFrame *pad = calloc(1, FX_ROOM > 256 * sizeof(FXFaceFrame) ? FX_ROOM : 256 * sizeof(FXFaceFrame));
+    if (!pad) return -1;
+    long r = p_get(h, 0x2166L, 2L, n, pad);
+    long k = *n < 0 ? 0 : (*n > 64 ? 64 : *n);
+    memcpy(f, pad, (size_t)k * sizeof(FXFaceFrame));
+    free(pad);
+    return r;
+}
 long fx_get_shutter_count(void *h, long *a, long *b, long *c) { return p_get(h, 0x4113L, 3L, a, b, c); }
 long fx_set_date_time(void *h, long y, long mo, long d, long hh, long mi, long s) {
     return p_set(h, 0x4001L, 6L, y, mo, d, hh, mi, s);
@@ -197,16 +221,23 @@ long fx_lens_name(void *h, char *out, long size) {
     static long (*f)(void *, fx_lens_raw *);
     if (!f) f = (long (*)(void *, fx_lens_raw *))dlsym(lib, "XSDK_GetLensInfo");
     if (!f) return -1;
-    fx_lens_raw raw;
-    memset(&raw, 0, sizeof raw);
-    long r = f(h, &raw);
-    if (r == 0) { strncpy(out, raw.name, size - 1); out[size - 1] = 0; }
+    fx_lens_raw *raw = calloc(1, FX_ROOM);
+    if (!raw) return -1;
+    long r = f(h, raw);
+    if (r == 0) { strncpy(out, raw->name, size - 1); out[size - 1] = 0; }
+    free(raw);
     return r;
 }
 long fx_firmware(void *h, char *out) {
     static long (*f)(void *, char *);
     if (!f) f = (long (*)(void *, char *))dlsym(lib, "XSDK_GetFirmwareVersion");
-    return f ? f(h, out) : -1;
+    if (!f) return -1;
+    char *pad = calloc(1, FX_ROOM);
+    if (!pad) return -1;
+    long r = f(h, pad);
+    strncpy(out, pad, 511); out[511] = 0;   /* the Swift side holds 512 */
+    free(pad);
+    return r;
 }
 long fx_backup_size(void *h, long *size) {
     static long (*f)(void *, long *, unsigned char *);
@@ -253,7 +284,7 @@ long fx_movie_set_shutter(void *h, long long v) { OPT(f_ll, "XSDK_SetMovieShutte
 long fx_movie_cap_shutter(void *h, long *n, long long *l) { OPT(f_plpll, "XSDK_CapMovieShutterSpeed"); return f(h, n, l); }
 long fx_get_hms(void *h, long code, long *hh, long *mm, long *ss) { return p_get(h, code, 3L, hh, mm, ss); }
 // GetCropAreaFrameInfo: x, y, horizontal and vertical length, colour, alpha.
-long fx_crop_frame(void *h, long out[8]) { return p_get(h, 0x2269L, 1L, out); }
+long fx_crop_frame(void *h, long out[8]) { FX_PAD(out, 8, p_get(h, 0x2269L, 1L, pad_)); }
 
 // Documented in the manual, plain or SetProp/GetProp shaped.
 long fx_error_details(void *h, long *detail) { OPT(f_pl, "XSDK_GetErrorDetails"); return f(h, detail); }
@@ -266,8 +297,8 @@ long fx_write_name(void *h, const char *name) {
 }
 // SDK_FrameGuideGridInfo: lGridH[5], lGridV[5], widths H and V, colour index, alpha.
 long fx_frame_grid(void *h, long direction, long info[14]) { return p_set(h, 0x4211L, 2L, direction, info); }
-long fx_transparent_frame(void *h, long out[5]) { return p_get(h, 0x424AL, 1L, out); }
-long fx_mic_level(void *h, long out[11]) { return p_get(h, 0x3922L, 1L, out); }
+long fx_transparent_frame(void *h, long out[5]) { FX_PAD(out, 5, p_get(h, 0x424AL, 1L, pad_)); }
+long fx_mic_level(void *h, long out[11]) { FX_PAD(out, 11, p_get(h, 0x3922L, 1L, pad_)); }
 long fx_get_hmsf(void *h, long code, long *hh, long *mm, long *ss, long *ff) { return p_get(h, code, 4L, hh, mm, ss, ff); }
 
 // Not in the manual or the public headers; shapes read from the SDK's own
@@ -287,7 +318,7 @@ long fx_convert_raw(void *h, long quality) { OPT(f_l, "XSDK_ConvertRAWImage"); r
 // AF ZONE CUSTOM: SDK_AFZoneCustomCapablity is mode + min (h, v) + max (h, v),
 // five longs; SDK_AFZoneCustom is (h, v).
 long fx_zone_custom_cap(void *h, long *num, long *out) { return p_cap(h, 0x2287L, 2L, num, out); }
-long fx_zone_custom_get(void *h, long mode, long hv[2]) { return p_get(h, 0x2289L, 2L, mode, hv); }
+long fx_zone_custom_get(void *h, long mode, long hv[2]) { FX_PAD(hv, 2, p_get(h, 0x2289L, 2L, mode, pad_)); }
 long fx_zone_custom_set(void *h, long mode, long hh, long vv) {
     long hv[2] = { hh, vv };
     return p_set(h, 0x2288L, 2L, mode, hv);
@@ -377,7 +408,8 @@ long fx_focus_distance(long pulse, long zoom, long *num, long *den) {
         // images and take its own handle, then look the symbol up there.
         for (uint32_t i = 0; i < _dyld_image_count() && !f; i++) {
             const char *name = _dyld_get_image_name(i);
-            if (!name || !strstr(name, "API.bundle/Contents/MacOS/FF")) continue;
+            // macOS keeps it in Contents/MacOS, iOS flat in the bundle folder.
+            if (!name || !strstr(name, "API.bundle/") || !strstr(name, "/FF00")) continue;
             void *h = dlopen(name, RTLD_NOW | RTLD_NOLOAD);
             if (h) f = (long (*)(int, int, int *, int *))dlsym(h, "SDK_FocusPosToDistance");
         }
@@ -386,5 +418,92 @@ long fx_focus_distance(long pulse, long zoom, long *num, long *den) {
     int n = 0, d = 0;
     long rc = f((int)pulse, (int)zoom, &n, &d);
     *num = n; *den = d;
+    return rc;
+}
+
+// SDK_GetPhotometryLevel(hCamera, long meteringMode, long *level): exported by
+// FF0021API, in no API table (no XSDK_ route). Its body runs internal command
+// 0x2059 with the camera handle XAPI passes to every module call, so the
+// app's own handle goes straight in. The level is the camera's metered
+// exposure for that metering mode, what the M-mode indicator shows.
+long fx_photometry_level(void *h, long mode, long *level) {
+    static long (*f)(void *, long, long *);
+    if (!f) {
+        for (uint32_t i = 0; i < _dyld_image_count() && !f; i++) {
+            const char *name = _dyld_get_image_name(i);
+            if (!name || !strstr(name, "API.bundle/") || !strstr(name, "/FF00")) continue;
+            void *m = dlopen(name, RTLD_NOW | RTLD_NOLOAD);
+            if (m) f = (long (*)(void *, long, long *))dlsym(m, "SDK_GetPhotometryLevel");
+        }
+    }
+    if (!f) return -2;
+    *level = 0;
+    return f(h, mode, level);
+}
+
+// Custom white balance measuring area (header only, no manual entry):
+// (hCamera, lWBMode, SDK_CustomWBArea*) with {lX, lY, lSize, lMode}; lMode 1
+// liveview, 2 playback. The SDK may clear more than the struct (it did for
+// custom names), so it gets a large zeroed buffer with the struct at the front.
+long fx_custom_wb_area_get(void *h, long wbMode, long out[4]) {
+    long *b = calloc(1, 65536); if (!b) return -1;
+    long rc = p_get(h, 0x2354L, 2L, wbMode, b);
+    for (int i = 0; i < 4; i++) out[i] = b[i];
+    free(b); return rc;
+}
+long fx_custom_wb_area_set(void *h, long wbMode, long x, long y, long size, long mode) {
+    long *b = calloc(1, 65536); if (!b) return -1;
+    b[0] = x; b[1] = y; b[2] = size; b[3] = mode;
+    long rc = p_set(h, 0x2353L, 2L, wbMode, b);
+    free(b); return rc;
+}
+// SELECT FOLDER (header only): GetFoldernameSuffix (lCategory, name, &number),
+// SetFoldernameSuffix (lCategory, name, number), GetFoldernameList (&count,
+// &current, lPriorityIndex, SDK_FOLDER_INFO[] packed: char[6], long, long, long).
+long fx_folder_name_get(void *h, long category, char *name, long *number) {
+    char *b = calloc(1, 65536); if (!b) return -1;
+    long rc = p_get(h, 0x4075L, 3L, category, b, number);
+    memcpy(name, b, 64); name[63] = 0;
+    free(b); return rc;
+}
+long fx_folder_name_set(void *h, long category, const char *name, long number) {
+    return p_set(h, 0x4074L, 3L, category, name, number);
+}
+long fx_folder_list(void *h, long *count, long *current, long priority, uint8_t *info, long infoSize) {
+    uint8_t *b = calloc(1, 1 << 20); if (!b) return -1;
+    long rc = p_get(h, 0x4076L, 4L, count, current, priority, b);
+    memcpy(info, b, (size_t)(infoSize < (1 << 20) ? infoSize : (1 << 20)));
+    free(b); return rc;
+}
+
+/* GetHistogramData 0x3555 (SDK manual p. 655; the struct in XAPIOpt_MOV.H).
+   Read from FF0021API's Exec_GetHistogramData: it is GetDevicePropValue of
+   PTP 0xD22F, and it is a two-step call.
+     pData NULL: a 0x1000-byte buffer is read and *plSize = bytes / 16, the bins.
+     pData set:  the buffer is *plSize * 16 bytes, so *plSize must already hold
+                 the bin count, and pData is an array of *plSize entries of
+                 { long lum, r, g, b } (pack 1, 32 bytes each on arm64); the wire
+                 holds every luminance value first, then R, G and B.
+   Calling it once with *plSize 0 and a buffer, as before, gave the transfer a
+   zero-byte buffer: the session broke with COMMUNICATION on the camera. */
+#pragma pack(push, 1)
+typedef struct { long lum, r, g, b; } fx_histogram_bin;
+#pragma pack(pop)
+long fx_histogram(void *h, long *count, long *lum, long *r, long *g, long *b, long cap) {
+    static long bins = 0;   /* learned once; the camera's count does not change */
+    long rc = 0, size = 0;
+    if (bins <= 0) {
+        rc = p_get(h, 0x3555L, 2L, &size, NULL);
+        if (rc != 0 || size <= 0 || size > 256) { *count = 0; return rc ? rc : -1; }
+        bins = size;
+    }
+    fx_histogram_bin *d = calloc((size_t)bins, sizeof(fx_histogram_bin));
+    if (!d) return -1;
+    size = bins;
+    rc = p_get(h, 0x3555L, 2L, &size, d);
+    long n = size < 0 ? 0 : (size > cap ? cap : (size > bins ? bins : size));
+    for (long i = 0; i < n; i++) { lum[i] = d[i].lum; r[i] = d[i].r; g[i] = d[i].g; b[i] = d[i].b; }
+    *count = rc == 0 ? n : 0;
+    free(d);
     return rc;
 }

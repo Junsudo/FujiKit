@@ -444,6 +444,13 @@ extension TetherSession {
     }
 
     func set(_ control: XSDKControl, to value: Int) {
+        // The demo has no camera: the value is simply taken, and the picture
+        // follows it (startDemoLive).
+        if camera == nil, hotspot.isDemo {
+            controls[control.id, default: ControlState(value: nil, options: [])].value = value
+            if control.id == "ae" || control.id == "focus" { refreshEffects() }
+            return
+        }
         guard let cam = camera, !isBlocked else { return }
         pending[control.id] = value
         guard !writers.contains(control.id) else { return }
@@ -543,4 +550,61 @@ extension TetherSession {
             return
         }
     }
+}
+
+
+// MARK: - Demo liveview (FujiDemo)
+
+extension TetherSession {
+    /// A liveview without a camera: the demo picture, exposed by the settings on
+    /// screen and run through the same aids as the camera's frames, 15 times a
+    /// second. In M shutter, aperture and ISO move the exposure from what the
+    /// demo started with; in A, S and P only compensation does, as the camera's
+    /// meter would hold the rest.
+    func startDemoLive(_ photo: NSImage?) {
+        demoSource = photo?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        for id in ["ae", "shutter", "aperture", "iso", "ev"] { demoBase[id] = controls[id]?.value }
+        demoTimer?.invalidate()
+        demoTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.demoFrame() }
+        }
+    }
+
+    var demoStops: Double {
+        func v(_ id: String) -> Double? { controls[id]?.value.map(Double.init) }
+        func b(_ id: String) -> Double? { demoBase[id].map(Double.init) }
+        let ev = ((v("ev") ?? 0) - (b("ev") ?? 0)) / 30
+        guard controls["ae"]?.value == 1 else { return ev }
+        var stops = 0.0
+        if let s = v("shutter"), let s0 = b("shutter"), s > 0, s0 > 0 { stops += log2(s / s0) }
+        if let a = v("aperture"), let a0 = b("aperture"), a > 0, a0 > 0 { stops += 2 * log2(a0 / a) }
+        if let i = v("iso"), let i0 = b("iso"), i != 0, i0 != 0 { stops += log2(abs(i) / abs(i0)) }
+        return stops
+    }
+
+    private func demoFrame() {
+        guard let source = demoSource else { return }
+        let stops = demoStops, effects = shared.effects
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var ci = CIImage(cgImage: source)
+            if abs(stops) > 0.01 { ci = ci.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: stops]) }
+            guard let exposed = TetherSession.demoContext.createCGImage(ci, from: ci.extent) else { return }
+            var shown = exposed
+            if effects.peaking || effects.zebra || effects.shadow || effects.falseColor || effects.mono,
+               let worked = ProcessedLiveview.applyEffects(exposed, zebra: effects.zebra, shadowZebra: effects.shadow, peaking: effects.peaking,
+                                                           peakColor: effects.peakColor, peakHigh: effects.peakHigh, falseColor: effects.falseColor,
+                                                           mono: effects.mono) {
+                shown = worked
+            }
+            let picture = NSImage(cgImage: shown, size: NSSize(width: shown.width, height: shown.height))
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.live.source = exposed
+                    self?.frame = picture
+                }
+            }
+        }
+    }
+
+    nonisolated static let demoContext = CIContext(options: [.cacheIntermediates: false])
 }

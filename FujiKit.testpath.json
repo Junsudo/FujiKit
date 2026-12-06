@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "local-dev-mate-local",
+  "name": "FujiKit",
+  "description": "후지필름 카메라와 ble/wifi ptp 연결",
+  "workspacePath": "/Users/junsu/FujiKit",
+  "planFilePath": "",
+  "createdAt": "2026-07-29T00:00:00.000Z",
+  "updatedAt": "2026-09-07T05:31:17.477Z",
+  "features": [],
+  "tasks": [],
+  "verificationStrategy": "",
+  "executionStrategy": {
+    "maxParallel": 3,
+    "defaults": {
+      "workspace": "local",
+      "executor": "main",
+      "exclusiveResources": []
+    }
+  }
+}

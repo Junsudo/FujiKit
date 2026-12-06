@@ -204,6 +204,11 @@ final class TetherPulse: ObservableObject {
 
 @MainActor
 final class TetherSession: ObservableObject {
+    /// FujiDemo: the picture the demo liveview is made from, the exposure it was
+    /// shot at (the controls' starting values) and the frame timer.
+    var demoSource: CGImage?
+    var demoBase: [String: Int] = [:]
+    var demoTimer: Timer?
     @Published var grid: TetherGrid {
         didSet { UserDefaults.standard.set(grid.rawValue, forKey: "tether.grid") }
     }
@@ -714,12 +719,24 @@ extension TetherSession {
             "iso": (400, [80, 100, 200, 400, 800, 1600, 3200, 6400, 12800]),
             "ev": (10, Array(stride(from: -30, through: 30, by: 10))),
             "focus": (0x8002, [1, 0x8001, 0x8002]),
+            "dr": (100, [0xFFFF, 100, 200, 400]),
+            "kelvin": (5500, Array(stride(from: 2500, through: 10000, by: 100))),
+            "wb": (0x0002, [0x0002, 0x8020, 0x8021, 0x0004, 0x8006, 0x0006, 0x8001, 0x8002, 0x8003, 0x8007]),
+            "drive": (4, [4, 2, 3]),
         ]
         for control in XSDKControl.all {
             let tone = ["highlight", "shadow", "color", "sharpness", "clarity"].contains(control.id)
-            let f = fixed[control.id] ?? (tone ? (control.id == "shadow" ? -10 : 0, [-20, -10, 0, 10, 20, 30, 40].filter { $0 < 30 }) : (1, [1, 2, 3]))
+            // Otherwise the values the control's own label names: real codes, so the
+            // demo reads like a camera rather than "1, 2, 3".
+            let named = (Array(0...300) + Array(0x1000...0x1010) + Array(0x2000...0x2010) + Array(0x8000...0x8030)
+                         + [0x3000, 0x4000, 0x5000, 0x6000, 0x7000, 0xFFFF]).filter { control.label($0) != "\($0)" && !control.label($0).hasPrefix("0x") }
+            let f = fixed[control.id] ?? (tone ? (control.id == "shadow" ? -10 : 0, [-20, -10, 0, 10, 20, 30, 40].filter { $0 < 30 })
+                                                : named.isEmpty ? (1, [1, 2, 3]) : (named[0], named))
             s.controls[control.id] = ControlState(value: f.0, options: f.1)
         }
+        // After the loop, which would otherwise give them its 1...3 placeholder.
+        s.controls["wbred"] = ControlState(value: -1, options: Array(-9...9))
+        s.controls["wbblue"] = ControlState(value: -4, options: Array(-9...9))
         s.shots = (0..<7).map { i in
             let stem = URL(fileURLWithPath: "/tmp/GFX_20261105_1204\(i)")
             return TetherShot(id: UUID(), preview: photo, files: [stem.appendingPathExtension("RAF"), stem.appendingPathExtension("JPG")],

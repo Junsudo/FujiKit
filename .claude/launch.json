@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "gfx-console",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["/Users/junsu/fujimod-work/gfx-console/server.py"],
+      "port": 8765
+    }
+  ]
+}

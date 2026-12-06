@@ -13,6 +13,8 @@ targets:
     dependencies:
       - package: FujiKit
         product: FujiXSDK
+      - package: FujiKit
+        product: FujiPTP
     sources:
       - path: Probe
       - path: sdk-ios
@@ -22,6 +24,11 @@ targets:
       path: Probe/Info.plist
       properties:
         UILaunchScreen: {}
+        UIFileSharingEnabled: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationPortrait]
+        UIRequiresFullScreen: true
+        CFBundleDisplayName: Fuji Tether
+        LSSupportsOpeningDocumentsInPlace: true
         NSCameraUsageDescription: Talks to the camera on the cable.
         NSLocalNetworkUsageDescription: Finds the camera on this network.
         NSPhotoLibraryUsageDescription: Reads pictures from the camera on the cable.
@@ -40,10 +47,10 @@ targets:
           # Each SDK binary signed as a plain Mach-O: signed inside its macOS
           # bundle, the signature binds Info.plist and iOS calls it invalid.
           cd "$CODESIGNING_FOLDER_PATH/sdk-ios"
-          for f in XAPI.bundle/Contents/MacOS/XAPI FF0021API.bundle/Contents/MacOS/FF0021API FF0000API.bundle/Contents/MacOS/FF0000API FTLPTP.dylib FTLPTPIP.dylib; do
+          for f in XAPI.bundle/Contents/MacOS/XAPI FF0021API.bundle/FF0021API FF0000API.bundle/FF0000API FTLPTP.dylib FTLPTPIP.dylib; do
             tmp="$TARGET_TEMP_DIR/$(basename "$f")"
             cp "$f" "$tmp"
             /usr/bin/codesign -f -s "$EXPANDED_CODE_SIGN_IDENTITY" "$tmp"
             cp "$tmp" "$f"
           done
-          rm -rf XAPI.bundle/Contents/_CodeSignature FF0021API.bundle/Contents/_CodeSignature FF0000API.bundle/Contents/_CodeSignature
+          rm -rf XAPI.bundle/Contents/_CodeSignature FF0021API.bundle/_CodeSignature FF0000API.bundle/_CodeSignature

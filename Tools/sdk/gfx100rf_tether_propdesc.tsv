@@ -51,11 +51,11 @@ code	name (ours/libgphoto2, blank = unnamed)	type	access	current	factory default
 0xD040	UnknownD040	UINT32	rw	1	0	range 0..4294967295 step 1
 0xD041		UINT16	rw	2	1	enum(1) 1
 0xD042		UINT16	rw	2	1	enum(6) 1 2 3 4 5 6
-0xD043		INT16	rw	0	0	enum(32) 32767 -5000 -4667 -4333 -4000 -3667 -3333 -3000 -2667 -2333 -2000 -1667 -1333 -1000 -667 -333 0 333 667 1000 1333 1667 2000 2333 …
+0xD043	추측: flash compensation (flash block, INT16 ±5 EV in 1/3)	INT16	rw	0	0	enum(32) 32767 -5000 -4667 -4333 -4000 -3667 -3333 -3000 -2667 -2333 -2000 -1667 -1333 -1000 -667 -333 0 333 667 1000 1333 1667 2000 2333 …
 0xD044		UINT16	rw	0	1	enum(30) 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 …
 0xD045		UINT16	rw	1	1	enum(4) 1 2 3 4
 0xD046		UINT16	rw	2	1	enum(4) 1 2 3 4
-0xD047		UINT16	rw	0	1	enum(16) 0 65535 300 350 350 440 630 880 880 1010 1070 1070 1140 1330 1330 0
+0xD047	추측: flash zoom, mm x10	UINT16	rw	0	1	enum(16) 0 65535 300 350 350 440 630 880 880 1010 1070 1070 1140 1330 1330 0
 0xD048		UINT16	rw	1	1	enum(4) 1 2 3 4
 0xD049		UINT16	rw	1	1	enum(5) 1 2 3 4 5
 0xD04A		UINT16	rw	0	0	enum(31) 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 25 30 35 40 …
@@ -117,7 +117,7 @@ code	name (ours/libgphoto2, blank = unnamed)	type	access	current	factory default
 0xD1C9		UINT16	rw	1	1	enum(3) 1 2 3
 0xD201	ReleaseMode	UINT16	rw	4	4	enum(11) 4 2 3 11 13 5 8 10 12 14 15
 0xD207	PriorityMode	UINT16	rw	1	2	enum(2) 1 2
-0xD208		UINT16	rw	772	772	enum(17) 512 4 772 1280 12 32768 40960 6 36864 2 37120 1 37632 5 14 37376 64
+0xD208	CaptureControl (evidence: 0x0200/0x0304 still-capture values, CLAUDE.md)	UINT16	rw	772	772	enum(17) 512 4 772 1280 12 32768 40960 6 36864 2 37120 1 37632 5 14 37376 64
 0xD209	AFStatus	UINT16	r	2	1	enum(0) 
 0xD20A		UINT16	r	1	1	enum(0) 
 0xD20B	DeviceName	STR	rw	''	''	

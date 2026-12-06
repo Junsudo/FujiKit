@@ -199,6 +199,13 @@ long fx_ptp_get(void *handle, long code, long type, void *value);
 long fx_ptp_caps(void *handle, long code, long *type, long *valueType, long *count, void *values);
 long fx_ptp_set(void *handle, long code, long type, void *value);
 long fx_focus_distance(long pulse, long zoom, long *num, long *den);
+long fx_custom_wb_area_get(void *handle, long wbMode, long out[4]);
+long fx_photometry_level(void *h, long mode, long *level);
+long fx_histogram(void *handle, long *count, long *lum, long *r, long *g, long *b, long cap);
+long fx_custom_wb_area_set(void *handle, long wbMode, long x, long y, long size, long mode);
+long fx_folder_name_get(void *handle, long category, char *name, long *number);
+long fx_folder_name_set(void *handle, long category, const char *name, long number);
+long fx_folder_list(void *handle, long *count, long *current, long priority, uint8_t *info, long infoSize);
 
 long fx_lockcat_cap(void *handle, long n[3], long *l1, long *l2, long *l3);
 long fx_lockcat_get(void *handle, long out[3]);

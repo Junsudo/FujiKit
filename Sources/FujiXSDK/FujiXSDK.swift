@@ -22,6 +22,7 @@ public enum FujiXSDK {
             }
         }
         var address: String? { if case .wifiIP(let a) = self { return a } else { return nil } }
+        public var isWireless: Bool { if case .usb = self { return false } else { return true } }
     }
 
     public struct Failure: LocalizedError {
@@ -261,8 +262,12 @@ public final class XSDKCamera: @unchecked Sendable {
     public func capAperture() throws -> [Int] {
         var count = 0, position = 0
         var positions = [Int](repeating: 0, count: 64)
-        let zoom = fx_cap_zoom_pos(handle, &count, nil) == 0 && (1...64).contains(count)
-            && positions.withUnsafeMutableBufferPointer { fx_cap_zoom_pos(handle, &count, $0.baseAddress) } == 0
+        // Under the session lock like every other call: the pump thread reads
+        // the buffer at the same time, and the SDK is not safe for two at once.
+        let zoom = (try? call("CapZoomPos") { h in
+            guard fx_cap_zoom_pos(h, &count, nil) == 0, (1...64).contains(count) else { return -1 }
+            return positions.withUnsafeMutableBufferPointer { fx_cap_zoom_pos(h, &count, $0.baseAddress) }
+        }) != nil
         if zoom { position = positions[0] }
         if let list = try? list("CapAperture", { fx_cap_aperture($0, position, $1, $2) }), list.count > 1 { return list }
         return [400, 450, 500, 560, 630, 710, 800, 900, 1000, 1100, 1300, 1400, 1600, 1800, 2000, 2200]
@@ -470,10 +475,70 @@ public final class XSDKCamera: @unchecked Sendable {
         return rc == -2 ? nil : (num, den, rc)
     }
 
+    /// Where custom white balance measures (CUSTOM 1-3, WB codes 0x8008...):
+    /// x, y, size and mode (1 liveview, 2 playback). Undocumented ranges.
+    public func customWBArea(wbMode: Int) -> [Int]? {
+        var out = [0, 0, 0, 0]
+        guard (try? call("GetCustomWBArea") { h in out.withUnsafeMutableBufferPointer { fx_custom_wb_area_get(h, wbMode, $0.baseAddress) } }) != nil else { return nil }
+        return out
+    }
+    public func setCustomWBArea(wbMode: Int, x: Int, y: Int, size: Int, mode: Int) throws {
+        try whenReady { try call("SetCustomWBArea") { fx_custom_wb_area_set($0, wbMode, x, y, size, mode) } }
+    }
+
+    /// SELECT FOLDER: the current folder's suffix and number for a category.
+    public func folderName(category: Int) -> (name: String, number: Int)? {
+        var name = [CChar](repeating: 0, count: 64); var number = 0
+        guard (try? call("GetFoldernameSuffix") { fx_folder_name_get($0, category, &name, &number) }) != nil else { return nil }
+        return (String(cString: name), number)
+    }
+    public func setFolderName(category: Int, name: String, number: Int) throws {
+        try whenReady { try call("SetFoldernameSuffix") { fx_folder_name_set($0, category, String(name.prefix(5)), number) } }
+    }
+    public struct Folder: Sendable { public let suffix: String; public let number, maxFrame, status: Int }
+    /// The folders on the card (SDK_FOLDER_INFO, packed 30 bytes each).
+    public func folders(priority: Int = 0) -> (current: Int, list: [Folder])? {
+        var count = 0, current = 0
+        var raw = [UInt8](repeating: 0, count: 1 << 20)
+        guard (try? call("GetFoldernameList") { h in raw.withUnsafeMutableBufferPointer { fx_folder_list(h, &count, &current, priority, $0.baseAddress, $0.count) } }) != nil else { return nil }
+        let n = max(0, min(count, (1 << 20) / 30))
+        let list: [Folder] = (0..<n).map { i in
+            let o = i * 30
+            let suffix = String(decoding: raw[o..<o + 6].prefix { $0 != 0 }, as: UTF8.self)
+            func long(_ at: Int) -> Int { raw[at..<at + 8].enumerated().reduce(0) { $0 | Int($1.element) << (8 * $1.offset) } }
+            return Folder(suffix: suffix, number: long(o + 6), maxFrame: long(o + 14), status: long(o + 22))
+        }
+        return (current, list)
+    }
+
     public func focusPosition() throws -> Int { try getProp(0x2208) }
     public func setFocusPosition(_ v: Int) throws { try setProp(0x2207, v) }
 
     /// The AF frame as SetFocusArea takes it: -3..3 each way.
+    /// The camera's own histogram (GetHistogramData 0x3555): luminance, red,
+    /// green and blue, as many bins as the camera gives. Nil when it refuses.
+    public func histogram() -> (lum: [Int], r: [Int], g: [Int], b: [Int])? {
+        let cap = 1024
+        var n = 0
+        var lum = [Int](repeating: 0, count: cap), r = lum, g = lum, b = lum
+        guard (try? call("GetHistogramData") { h in
+            lum.withUnsafeMutableBufferPointer { l in r.withUnsafeMutableBufferPointer { rr in
+                g.withUnsafeMutableBufferPointer { gg in b.withUnsafeMutableBufferPointer { bb in
+                    fx_histogram(h, &n, l.baseAddress, rr.baseAddress, gg.baseAddress, bb.baseAddress, cap)
+                } } } }
+        }) != nil, n > 0 else { return nil }
+        let k = min(n, cap)
+        return (Array(lum.prefix(k)), Array(r.prefix(k)), Array(g.prefix(k)), Array(b.prefix(k)))
+    }
+
+    /// The camera's metered exposure (SDK_GetPhotometryLevel, module only, no
+    /// API code) for a metering mode: what the indicator in M shows.
+    public func photometryLevel(mode: Int) -> Int? {
+        var v = 0
+        guard (try? call("GetPhotometryLevel") { h in fx_photometry_level(h, mode, &v) }) != nil else { return nil }
+        return v
+    }
+
     public func focusArea() -> (h: Int, v: Int)? { focusAreaWithSize().map { ($0.h, $0.v) } }
     /// The size field means different things by AF mode (SDK manual pp. 241-245,
     /// tables printed as images): single 1 to 6, zone 17 to 20 (3x3, 5x3, 5x5,
@@ -820,10 +885,15 @@ public final class XSDKCamera: @unchecked Sendable {
         }
     }
 
-    /// Writes a camera PTP property by code. Integers only.
-    public func setPTPProperty(_ code: Int, type: Int, to value: Int) throws {
+    /// Writes a camera PTP property by code. Integers only. Followed at once by
+    /// a read of the same property: libfuji's notes say a GetDevicePropValue
+    /// must come after each SetDevicePropValue (and that with a menu open the
+    /// set answers DeviceBusy). Returns what the camera reads back.
+    @discardableResult
+    public func setPTPProperty(_ code: Int, type: Int, to value: Int) throws -> [UInt8]? {
         var v = value
         try call(String(format: "SetPropertyValue 0x%04X", code)) { fx_ptp_set($0, code, type, &v) }
+        return ptpBytes(code, type: type)
     }
 
     /// Any ReleaseEx mode, for probing from the command line. Returns AF status.
@@ -1156,6 +1226,13 @@ public struct XSDKControl: Identifiable, @unchecked Sendable {
     public let label: (Int) -> String
     /// Only offered in movie mode, where most still settings are refused.
     public var movie = false
+
+    public init(id: String, title: String, group: Group, cap: @escaping (XSDKCamera) throws -> [Int],
+                read: @escaping (XSDKCamera) throws -> Int, write: @escaping (XSDKCamera, Int) throws -> Void,
+                label: @escaping (Int) -> String, movie: Bool = false) {
+        self.id = id; self.title = title; self.group = group
+        self.cap = cap; self.read = read; self.write = write; self.label = label; self.movie = movie
+    }
 
     private static func prop(_ id: String, _ title: String, cap: Int, set: Int, get: Int,
                              group: Group = .look, label: @escaping (Int) -> String) -> XSDKControl {

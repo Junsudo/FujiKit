@@ -693,12 +693,24 @@ struct TetherInspector: View {
                                                "wbred", "wbblue", "monowarm", "monogreen"]
 
     private func rows(_ list: [XSDKControl]) -> some View {
-        VStack(spacing: 2) {
-            ForEach(list) { control in
+        // Red and blue shift are one control: a grid, like the camera's own.
+        let hasGrid = list.contains { $0.id == "wbred" } && list.contains { $0.id == "wbblue" }
+        return VStack(spacing: 2) {
+            ForEach(list.filter { !(hasGrid && $0.id == "wbblue") }) { control in
                 let state = tether.controls[control.id]
                 let shown = tether.pending[control.id] ?? state?.value
                 Group {
-                    if Self.sliders.contains(control.id) {
+                    if hasGrid, control.id == "wbred",
+                       let blue = XSDKControl.all.first(where: { $0.id == "wbblue" }) {
+                        let blueState = tether.controls["wbblue"]
+                        TetherWBShiftGrid(reds: state?.options ?? [], blues: blueState?.options ?? [],
+                                          red: shown, blue: tether.pending["wbblue"] ?? blueState?.value,
+                                          isBlocked: tether.isBlocked,
+                                          pick: { r, b in
+                                              if r != shown { tether.set(control, to: r) }
+                                              if b != (tether.pending["wbblue"] ?? blueState?.value) { tether.set(blue, to: b) }
+                                          })
+                    } else if Self.sliders.contains(control.id) {
                         TetherToneRow(name: control.displayName,
                                       shown: shown.map(control.label) ?? "–",
                                       options: state?.options ?? [],
@@ -756,5 +768,83 @@ struct TetherSection<Content: View>: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
         .clipped()
+    }
+}
+
+
+/// White balance shift as a grid, red across (right is warmer) and blue up,
+/// each dot tinted by the shift it stands for, the current one ringed. Click or
+/// drag to a dot; both shifts are written.
+struct TetherWBShiftGrid: View {
+    let reds: [Int]
+    let blues: [Int]
+    let red: Int?
+    let blue: Int?
+    let isBlocked: Bool
+    let pick: (Int, Int) -> Void
+    @State private var hover: (Int, Int)?
+
+    private var xs: [Int] { reds.sorted() }
+    private var ys: [Int] { blues.sorted(by: >) }   // top row is the most blue
+    private let pitch: CGFloat = 8, dot: CGFloat = 6
+
+    private func tint(_ r: Int, _ b: Int) -> Color {
+        let rr = Double(r) / Double(max(1, xs.map(abs).max() ?? 9))
+        let bb = Double(b) / Double(max(1, ys.map(abs).max() ?? 9))
+        return Color(red: 0.55 + 0.35 * rr, green: 0.58 - 0.08 * (rr + bb), blue: 0.55 + 0.35 * bb)
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            let w = CGFloat(xs.count) * pitch, h = CGFloat(ys.count) * pitch
+            Canvas { ctx, _ in
+                for (j, b) in ys.enumerated() {
+                    for (i, r) in xs.enumerated() {
+                        let c = CGPoint(x: CGFloat(i) * pitch + pitch / 2, y: CGFloat(j) * pitch + pitch / 2)
+                        ctx.fill(Path(ellipseIn: CGRect(x: c.x - dot / 2, y: c.y - dot / 2, width: dot, height: dot)), with: .color(tint(r, b)))
+                        if r == red && b == blue {
+                            ctx.stroke(Path(ellipseIn: CGRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)), with: .color(.white), lineWidth: 1.5)
+                            ctx.stroke(Path(ellipseIn: CGRect(x: c.x - 7.5, y: c.y - 7.5, width: 15, height: 15)), with: .color(TetherTheme.accent), lineWidth: 1.5)
+                        } else if let hv = hover, hv.0 == r, hv.1 == b {
+                            ctx.stroke(Path(ellipseIn: CGRect(x: c.x - 5.5, y: c.y - 5.5, width: 11, height: 11)), with: .color(.white.opacity(0.7)), lineWidth: 1)
+                        }
+                    }
+                }
+                // The zero cross, faintly.
+                if let zi = xs.firstIndex(of: 0), let zj = ys.firstIndex(of: 0) {
+                    let x = CGFloat(zi) * pitch + pitch / 2, y = CGFloat(zj) * pitch + pitch / 2
+                    ctx.stroke(Path { p in p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: h)) }, with: .color(.white.opacity(0.12)), lineWidth: 1)
+                    ctx.stroke(Path { p in p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: w, y: y)) }, with: .color(.white.opacity(0.12)), lineWidth: 1)
+                }
+            }
+            .frame(width: w, height: h)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onEnded { v in
+                guard !isBlocked, let at = cell(v.location) else { return }
+                pick(at.0, at.1)
+            })
+            .onContinuousHover { phase in
+                if case .active(let p) = phase { hover = cell(p) } else { hover = nil }
+            }
+            .opacity(isBlocked ? 0.5 : 1)
+            .help("White balance shift: red across, blue up. Click a dot.")
+            VStack(alignment: .leading, spacing: 8) {
+                let r = hover?.0 ?? red, b = hover?.1 ?? blue
+                HStack { Text("Red").foregroundStyle(TetherTheme.text2); Spacer(); Text(r.map(XSDKValues.signedLabel) ?? "–").foregroundStyle(Color(red: 0.92, green: 0.38, blue: 0.36)) }
+                HStack { Text("Blue").foregroundStyle(TetherTheme.text2); Spacer(); Text(b.map(XSDKValues.signedLabel) ?? "–").foregroundStyle(Color(red: 0.42, green: 0.58, blue: 0.98)) }
+                if hover != nil { Text("Click to set").font(.system(size: 10)).foregroundStyle(TetherTheme.text3) }
+                Button("Reset") { pick(0, 0) }.buttonStyle(.plain).font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(TetherTheme.accent).disabled(isBlocked || (red == 0 && blue == 0))
+            }
+            .font(.system(size: 12, weight: .medium)).monospacedDigit()
+            .frame(maxWidth: .infinity)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func cell(_ p: CGPoint) -> (Int, Int)? {
+        let i = Int(p.x / pitch), j = Int(p.y / pitch)
+        guard xs.indices.contains(i), ys.indices.contains(j) else { return nil }
+        return (xs[i], ys[j])
     }
 }

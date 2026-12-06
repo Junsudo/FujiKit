@@ -22,4 +22,13 @@ for f in XAPI.bundle/Contents/MacOS/XAPI FF0021API.bundle/Contents/MacOS/FF0021A
     "$OUT/$f" 2>/dev/null
   codesign -f -s - "$OUT/$f" 2>/dev/null
 done
+# iOS CFBundle reads only the flat layout: in a Contents/MacOS bundle it finds no
+# executable, and XAPI (which reaches the model through CFBundle) answers
+# NO_MODEL_MODULE for every SetProp. XAPI itself stays deep: it finds the model
+# modules at ../../../ from its own executable.
+for m in FF0021API FF0000API; do
+  mv "$OUT/$m.bundle/Contents/MacOS/$m" "$OUT/$m.bundle/$m"
+  mv "$OUT/$m.bundle/Contents/Info.plist" "$OUT/$m.bundle/Info.plist"
+  rm -rf "$OUT/$m.bundle/Contents"
+done
 echo "retagged for $PLATFORM in $OUT"

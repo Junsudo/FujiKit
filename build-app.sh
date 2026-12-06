@@ -33,6 +33,8 @@ assemble() {
   # The SDK reads its model table from the main bundle's Resources. Without it
   # every camera falls back to FF0000, which knows only 51 of the 700-odd APIs.
   cp Vendor/FujiXSDK/macOS/XSDK.DAT "${BUNDLE}/Contents/Resources/XSDK.DAT"
+  # A real GFX100RF picture for the demo (FUJI_TETHER_DEMO=1): no camera needed.
+  cp App/Demo/demo-liveview.jpg "${BUNDLE}/Contents/Resources/demo-liveview.jpg"
   # The SDK ships read-only; the next build's rm -rf must be able to replace it.
   chmod -R u+w "${BUNDLE}/Contents/Frameworks/XSDK"
   codesign --force --deep --sign - "${BUNDLE}"
@@ -40,10 +42,12 @@ assemble() {
 
 assemble FujiWireless Info.plist AppIcon
 assemble FujiUSB Info-USB.plist AppIconUSB
-echo "Done → dist/FujiWireless.app, dist/FujiUSB.app"
+# The demo: the USB app's window with made-up settings and a real picture, no camera.
+assemble FujiDemo Info-Demo.plist AppIconUSB
+echo "Done → dist/FujiWireless.app, dist/FujiUSB.app, dist/FujiDemo.app"
 
 if [ "${1:-}" = "--install" ]; then
-  for APP_NAME in FujiWireless FujiUSB; do
+  for APP_NAME in FujiWireless FujiUSB FujiDemo; do
     DEST="${HOME}/Applications/${APP_NAME}.app"
     # One instance only: a stale copy would hold the old session.
     if pgrep -xq "${APP_NAME}"; then

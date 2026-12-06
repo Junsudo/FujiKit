@@ -130,3 +130,40 @@ const char *ic_report(void) {
     strlcpy(buf, [s UTF8String] ?: "", sizeof buf);
     return buf;
 }
+
+// Clears this app's ImageCaptureCore control and contents authorization so the
+// next request asks again. Main thread. Writes the outcome to *out.
+static char resetBuf[1024];
+const char *ic_reset_result(void) { return resetBuf; }
+void ic_reset(void) {
+    strlcpy(resetBuf, "reset requested", sizeof resetBuf);
+    Class B = NSClassFromString(@"ICDeviceBrowser");
+    if (!B) { strlcpy(resetBuf, "ICDeviceBrowser class not found", sizeof resetBuf); return; }
+    static id b; b = [[B alloc] init];
+    for (NSString *sel in @[@"resetControlAuthorizationWithCompletion:", @"resetContentsAuthorizationWithCompletion:"]) {
+        SEL s = NSSelectorFromString(sel);
+        if (![b respondsToSelector:s]) { NSString *m = [NSString stringWithFormat:@"%s\nno %@", resetBuf, sel]; strlcpy(resetBuf, m.UTF8String, sizeof resetBuf); continue; }
+        void (^done)(id) = ^(id status) {
+            NSString *m = [NSString stringWithFormat:@"%s\n%@ -> %@", resetBuf, sel, status];
+            strlcpy(resetBuf, m.UTF8String, sizeof resetBuf);
+        };
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+        [b performSelector:s withObject:done];
+#pragma clang diagnostic pop
+    }
+}
+
+// True once the delegate has been told of a device. Cheap: no dump, no log lines.
+int ic_found(void) {
+    if (!probe) return 0;
+    @synchronized (probe) { for (NSString *l in probe.lines) if ([l containsString:@"DID ADD DEVICE"]) return 1; }
+    return 0;
+}
+
+// Devices the browser holds right now; -1 before ic_start.
+int ic_count(void) {
+    if (!probe) return -1;
+    id devs = nil; @try { devs = [probe.browser valueForKey:@"devices"]; } @catch (__unused id e) {}
+    return (int)[devs count];
+}

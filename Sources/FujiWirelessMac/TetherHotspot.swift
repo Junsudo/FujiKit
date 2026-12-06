@@ -415,14 +415,29 @@ private final class DiscoveryBeacon: @unchecked Sendable {
         setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, 4)
         var index = Int32(if_nametoindex("ap1"))
         setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, 4)
-        var to = Self.address((parts.prefix(3) + ["255"]).joined(separator: "."), 51562)
+        // FUJI_BEACON_UNICAST=1 sends the same beacon to each address of the
+        // subnet in turn instead of the broadcast address. An iPhone app can
+        // send unicast with no multicast entitlement, so whether the camera
+        // answers a unicast beacon decides wireless tethering from a phone.
+        let unicast = ProcessInfo.processInfo.environment["FUJI_BEACON_UNICAST"] == "1"
+        let prefix = parts.prefix(3).joined(separator: ".")
+        let targets: [String] = unicast
+            ? (2...254).map { "\(prefix).\($0)" }.filter { $0 != host }
+            : [prefix + ".255"]
+        Self.record(unicast ? "beacon: unicast to \(targets.count) addresses of \(prefix).0/24" : "beacon: broadcast to \(prefix).255")
+        var failures = 0
         while isRunning {
-            let sent = withUnsafePointer(to: &to) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    sendto(fd, message, message.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            for target in targets {
+                var to = Self.address(target, 51562)
+                let sent = withUnsafePointer(to: &to) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        sendto(fd, message, message.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
                 }
+                // An address with no one behind it fails quietly in unicast; say it once.
+                if sent < 0 && (!unicast || failures == 0) { Self.record("beacon to \(target) failed: \(String(cString: strerror(errno)))") }
+                if sent < 0 { failures += 1 }
             }
-            if sent < 0 { Self.record("beacon failed: \(String(cString: strerror(errno)))") }
             Thread.sleep(forTimeInterval: 2)
         }
     }

@@ -565,6 +565,25 @@ func runScript(_ cam: XSDKCamera, path: String) {
                 usleep(UInt32(w[1])! * 1_000_000)
                 try cam.endBulb()
                 say("bulb closed")
+            case "histogram":
+                // GetHistogramData 0x3555: how many bins, and the shape of each channel.
+                if let h = cam.histogram() {
+                    say("histogram: \(h.lum.count) bins, luminance sum \(h.lum.reduce(0, +))")
+                    for (name, a) in [("Y", h.lum), ("R", h.r), ("G", h.g), ("B", h.b)] {
+                        let step = max(1, a.count / 16)
+                        say("  \(name): " + stride(from: 0, to: a.count, by: step).map { String(a[$0]) }.joined(separator: " "))
+                    }
+                } else { say("histogram: refused") }
+            case "wbarea":
+                for (name, wb) in [("Custom 1", 0x8008), ("Custom 2", 0x8009), ("Custom 3", 0x800A)] {
+                    say("  \(name) area \(String(describing: cam.customWBArea(wbMode: wb)))")
+                }
+            case "folders":
+                for cat in 0...3 { say("  folder name category \(cat): \(String(describing: cam.folderName(category: cat)))") }
+                if let f = cam.folders() {
+                    say("  folders: \(f.list.count), current index \(f.current)")
+                    for x in f.list.prefix(20) { say("    \(x.number) \(x.suffix) max \(x.maxFrame) status \(x.status)") }
+                } else { say("  folder list: refused") }
             case "ptpget":
                 // ptpget CODE TYPE...: XSDK_GetPropertyValue with the data type given
                 // rather than taken from GetPropertyCaps (which reports 0 for some).
